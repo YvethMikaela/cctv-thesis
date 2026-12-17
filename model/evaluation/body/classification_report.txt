@@ -1,0 +1,9 @@
+              precision    recall  f1-score   support
+
+arm_extended       0.00      0.00      0.00         2
+        lean       0.00      0.00      0.00         8
+      normal       0.80      0.93      0.86        42
+
+    accuracy                           0.75        52
+   macro avg       0.27      0.31      0.29        52
+weighted avg       0.64      0.75      0.69        52

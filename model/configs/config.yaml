@@ -1,0 +1,41 @@
+camera:
+  id: CAM01
+  source: 0              # 0 = webcam, an RTSP URL, or a video file path
+
+models:
+  pose: models/yolo11n-pose.pt
+  head_classifier: models/head_clf.joblib
+  body_classifier: models/body_clf.joblib
+
+pose:
+  min_keypoint_conf: 0.3
+
+baseline:
+  frames: 150            # about 5 s at 30 FPS; students must sit normally during this time
+
+temporal:
+  window_frames: 20      # look at the last 20 frames of a student
+  vote_ratio: 0.9        # alert if 80% of them show the same behavior
+  cooldown_frames: 90    # then wait this long before alerting the same student again
+
+evidence:
+  dir: evidence
+  save_clips: true
+  clip_seconds: 5        # saved clip = the 5 seconds BEFORE the alert
+  clip_fps: 15
+
+api:
+  url: http://localhost:8000/events
+
+seat_map:
+  rows: 6
+  cols: 6
+  # Four image points (pixels) outlining the seating area as seen by THIS camera,
+  # in order: top-left, top-right, bottom-right, bottom-left.
+  # Example: [[120, 200], [1180, 200], [1250, 700], [60, 700]]
+  # Leave as null to skip seat mapping.
+  corners: null
+
+
+classifier:
+  min_confidence: 0.7

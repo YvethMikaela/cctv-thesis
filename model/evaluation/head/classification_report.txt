@@ -1,0 +1,10 @@
+              precision    recall  f1-score   support
+
+ head_behind       0.00      0.00      0.00         0
+   head_left       0.33      0.40      0.36         5
+  head_right       0.83      0.45      0.59        11
+      normal       0.79      0.86      0.83        36
+
+    accuracy                           0.73        52
+   macro avg       0.49      0.43      0.44        52
+weighted avg       0.76      0.73      0.73        52
