@@ -1,0 +1,9 @@
+image,person_index,head_label,body_label,participant
+img_001.jpg,0,normal,normal,P01
+img_001.jpg,1,head_left,normal,P02
+img_002.jpg,0,head_right,normal,P01
+img_003.jpg,2,head_behind,normal,P03
+img_004.jpg,1,normal,lean,P02
+img_005.jpg,0,normal,arm_extended,P03
+img_006.jpg,1,head_forward_peek,normal,P01
+img_007.jpg,0,head_left,lean,P02
