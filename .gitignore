@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# IDEs / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime data (created when the system runs, not source code)
+*.db
+*.sqlite3
+model/evidence/*
+!model/evidence/.gitkeep
+evidence/*
+!evidence/.gitkeep
+model/data/annotated/
+model/data/images/*
+!model/data/images/.gitkeep
+model/evaluation/events/
+
+# Secrets
+.env
