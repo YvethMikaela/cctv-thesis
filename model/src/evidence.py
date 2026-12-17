@@ -36,11 +36,14 @@ class ClipBuffer:
         self.frames.append(frame.copy())
 
     def save(self, out_dir, track_id, behavior):
+        name = f"{datetime.now():%Y%m%d_%H%M%S_%f}_id{track_id}_{behavior}.mp4"
+        return self.save_to(os.path.join(out_dir, name))
+
+    def save_to(self, path):
+        """Write the buffered frames to `path` (.mp4). Returns the path, or None if empty."""
         if not self.frames:
             return None
-        os.makedirs(out_dir, exist_ok=True)
-        name = f"{datetime.now():%Y%m%d_%H%M%S_%f}_id{track_id}_{behavior}.mp4"
-        path = os.path.join(out_dir, name)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         height, width = self.frames[0].shape[:2]
         writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (width, height))
         for frame in self.frames:

@@ -1,71 +1,137 @@
 """
-Run the live pipeline.
+Run the live pipeline on all cameras in the config and send results to the backend.
 
+Start the backend first (from the backend/ folder):
+    uvicorn main:app --host 0.0.0.0 --port 8000
+
+Then, from this folder:
     python run.py --show
-    python run.py --source clips/test1.mp4 --show
+    python run.py --show --session-name "Quiz 1"     # start a session if none is running
+    python run.py --source "Camera A=clips/a.mp4" --source "Camera B=clips/b.mp4" --show
+    python run.py --no-send --show                    # AI only, no backend
+
+Nothing is recorded until a monitoring session is running (normally started
+from the mobile app). Each camera runs in its own thread with its own pose
+model and tracker; track IDs are per camera and are never merged.
 """
 import argparse
+import threading
 import time
 
 import cv2
 
 from src.capture import read_frames
 from src.config import load_config
-from src.events import send_event
 from src.pipeline import Pipeline
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", default="configs/config.yaml")
-parser.add_argument("--source", default=None, help="overrides camera.source in the config")
-parser.add_argument("--show", action="store_true", help="show a preview window")
-parser.add_argument("--no-send", action="store_true", help="do not post events to the API")
+parser.add_argument("--source", action="append", default=[], metavar="NAME=SOURCE",
+                    help='override one camera source, e.g. --source "Camera A=clips/a.mp4"')
+parser.add_argument("--show", action="store_true", help="show a preview window per camera")
+parser.add_argument("--no-send", action="store_true", help="do not send anything to the backend")
+parser.add_argument("--session-name", default=None,
+                    help="start a monitoring session with this name if none is running")
 args = parser.parse_args()
 
 config = load_config(args.config)
-source = args.source if args.source is not None else config["camera"]["source"]
-pipeline = Pipeline(config)
+cameras = [dict(c) for c in config["cameras"]]
+for override in args.source:
+    name, _, source = override.partition("=")
+    matches = [c for c in cameras if c["name"] == name]
+    if not matches:
+        parser.error(f'no camera named "{name}" in {args.config}')
+    matches[0]["source"] = source
+
+client = None
+if not args.no_send:
+    from src.backend_link import BackendClient, CameraLink
+    client = BackendClient(config["backend"]["url"], session_name=args.session_name)
+    client.refresh_session()
+    client.start()
+
+stop = threading.Event()
+latest = {}  # camera name -> annotated frame, shown by the main thread
 
 
 def draw(frame, detections):
     for d in detections:
         x1, y1, x2, y2 = [int(v) for v in d["box"]]
         if d["head"] == "calibrating":
-            text, alert = "calibrating", False
+            text, flagged = "calibrating", False
         else:
-            flagged = [label for label in (d["head"], d["body"]) if label != "normal"]
-            text, alert = (" + ".join(flagged) if flagged else "normal"), bool(flagged)
-        color = (0, 0, 255) if alert else (0, 200, 0)
+            labels = [label for label in (d["head"], d["body"]) if label != "normal"]
+            text, flagged = (" + ".join(labels) if labels else "normal"), bool(labels)
+        color = (0, 0, 255) if flagged else (0, 200, 0)
         cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
         cv2.putText(frame, f"{d['track_id']}: {text}", (x1, max(y1 - 8, 15)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
 
 
-frame_count, total_latency = 0, 0.0
-fps_window_start = time.perf_counter()
+def camera_worker(camera):
+    name = camera["name"]
+    pipeline = Pipeline(config, save_files=False, camera_name=name)
+    link = None
+    if client is not None:
+        link = CameraLink(client, name, config["evidence"]["dir"],
+                          config["backend"].get("detections_interval_seconds", 0.5),
+                          save_clips=config["evidence"].get("save_clips", True))
+        link.set_status("online")
 
-for frame, timestamp in read_frames(source):
-    start = time.perf_counter()
-    events, detections = pipeline.process(frame, timestamp)
-    total_latency += time.perf_counter() - start
-    frame_count += 1
+    frame_count, total_latency = 0, 0.0
+    window_start = time.perf_counter()
+    run_start = time.time()
+    try:
+        for frame, timestamp in read_frames(camera["source"]):
+            if stop.is_set():
+                break
+            start = time.perf_counter()
+            _, detections = pipeline.process(frame, timestamp)
+            if link is not None:
+                # Live: timestamp is seconds since start. Video file: video time.
+                link.observe(frame, detections, run_start + timestamp, pipeline.clip_buffer)
+            total_latency += time.perf_counter() - start
+            frame_count += 1
 
-    for event in events:
-        print(f"[ALERT] {event['timestamp']} ID {event['track_id']} seat {event['seat_id']} "
-              f"-> {event['behavior']} ({event['confidence']})")
-        if not args.no_send:
-            send_event(config["api"]["url"], event)
+            if frame_count % 30 == 0:
+                now = time.perf_counter()
+                print(f"[{name}] FPS: {30 / (now - window_start):.1f} | "
+                      f"avg latency: {total_latency / frame_count * 1000:.0f} ms | "
+                      f"{pipeline.stage_report()}")
+                window_start = now
 
-    if frame_count % 30 == 0:
-        now = time.perf_counter()
-        print(f"FPS: {30 / (now - fps_window_start):.1f} | "
-              f"avg latency: {total_latency / frame_count * 1000:.0f} ms | "
-              f"{pipeline.stage_report()}")
-        fps_window_start = now
+            if args.show:
+                draw(frame, detections)
+                latest[name] = frame
+    except RuntimeError as error:  # camera could not be opened
+        print(f"[{name}] {error}")
+    finally:
+        print(f"[{name}] stopped after {frame_count} frames")
+        if link is not None:
+            link.set_status("offline")
 
+
+threads = [threading.Thread(target=camera_worker, args=(c,), name=c["name"], daemon=True)
+           for c in cameras]
+for thread in threads:
+    thread.start()
+
+try:
+    while any(t.is_alive() for t in threads):
+        if args.show:
+            for name, frame in list(latest.items()):
+                cv2.imshow(f"COMPROCTOR - {name}", frame)
+            if cv2.waitKey(30) & 0xFF == ord("q"):
+                break
+        else:
+            time.sleep(0.2)
+except KeyboardInterrupt:
+    pass
+finally:
+    stop.set()
+    for thread in threads:
+        thread.join(timeout=5)
+    if client is not None:
+        client.close()
     if args.show:
-        draw(frame, detections)
-        cv2.imshow("COMPROCTOR", frame)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
-
-cv2.destroyAllWindows()
+        cv2.destroyAllWindows()

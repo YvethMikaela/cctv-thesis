@@ -7,15 +7,16 @@ from src.classifier import load_classifier, predict_batch
 from src.evidence import ClipBuffer, save_evidence
 from src.features import Baseline, extract_features, shoulder_midpoint_if_visible
 from src.pose import detect_people, load_pose_model
-from src.seatmap import SeatMapper
 from src.temporal import EventFilter
 
 
 class Pipeline:
-    def __init__(self, config, save_files=True):
+    def __init__(self, config, save_files=True, camera_name=None):
+        """One Pipeline per camera: each has its own pose model and tracker,
+        so track IDs never mix between cameras."""
         self.config = config
         self.save_files = save_files
-        self.camera_id = config["camera"]["id"]
+        self.camera_id = camera_name or config["cameras"][0]["name"]
         self.min_conf = config["pose"]["min_keypoint_conf"]
         self.baseline_frames = config["baseline"]["frames"]
         self.min_confidence = config.get("classifier", {}).get("min_confidence", 0.0)
@@ -23,7 +24,6 @@ class Pipeline:
         self.pose_model = load_pose_model(config["models"]["pose"])
         self.head_classifier = load_classifier(config["models"]["head_classifier"])
         self.body_classifier = load_classifier(config["models"]["body_classifier"])
-        self.seat_mapper = SeatMapper.from_config(config)
 
         evidence = config["evidence"]
         self.evidence_dir = evidence["dir"]
@@ -74,6 +74,7 @@ class Pipeline:
 
             if not baseline.ready:
                 detections.append({"track_id": track_id, "box": person["box"],
+                                   "person_conf": person.get("box_conf", 1.0),
                                    "head": "calibrating", "body": "calibrating"})
                 continue
 
@@ -99,6 +100,7 @@ class Pipeline:
                 ready, head_results, body_results):
             track_id = person["track_id"]
             detections.append({"track_id": track_id, "box": person["box"],
+                               "person_conf": person.get("box_conf", 1.0),
                                "head": head_label, "body": body_label})
 
             for category, label, confidence, event_filter in (
@@ -126,7 +128,6 @@ class Pipeline:
                           for name, total in self.stage_totals.items())
 
     def _make_event(self, frame, person, category, behavior, confidence, timestamp):
-        seat_id = self.seat_mapper.seat_for_box(person["box"]) if self.seat_mapper else None
         evidence_path, clip_path = None, None
         if self.save_files:
             evidence_path = save_evidence(frame, person["box"], person["track_id"],
@@ -140,7 +141,6 @@ class Pipeline:
             "video_time_s": round(timestamp, 2),
             "camera_id": self.camera_id,
             "track_id": person["track_id"],
-            "seat_id": seat_id,
             "category": category,
             "behavior": behavior,
             "confidence": round(confidence, 3),
