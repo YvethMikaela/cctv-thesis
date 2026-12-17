@@ -13,9 +13,14 @@ def read_frames(source):
     elif isinstance(source, str) and os.path.isfile(source):
         source = ensure_readable(source)  # converts .MOV/HEVC videos if OpenCV cannot read them
 
-    cap = cv2.VideoCapture(source)
+    if isinstance(source, str) and source.lower().startswith("rtsp://"):
+        # TCP instead of UDP: no torn/grey frames or dropped streams on Wi-Fi.
+        os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+        cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+    else:
+        cap = cv2.VideoCapture(source)
     if not cap.isOpened():
-        raise RuntimeError(f"Cannot open video source: {source}")
+        raise RuntimeError(f"Cannot open video source: {_hide_password(source)}")
 
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
     is_file = isinstance(source, str) and os.path.isfile(source)
@@ -33,3 +38,12 @@ def read_frames(source):
             frame_index += 1
     finally:
         cap.release()
+
+
+def _hide_password(source):
+    """Keep CCTV passwords out of logs and screenshots."""
+    import re
+    if not isinstance(source, str):
+        return source
+    source = re.sub(r"(password=)[^&]*", r"\1***", source, flags=re.IGNORECASE)
+    return re.sub(r"(rtsp://[^:/@]+:)[^@]+@", r"\1***@", source)
