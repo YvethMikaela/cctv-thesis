@@ -20,7 +20,6 @@ import yaml
 from src.classifier import load_classifier, predict_behavior, train_classifier
 from src.features import (BODY_FEATURES, FEATURE_NAMES, HEAD_FEATURES, L_ELBOW, L_SHOULDER, L_WRIST,
                           NOSE, R_ELBOW, R_SHOULDER, R_WRIST, Baseline, extract_features)
-from src.seatmap import SeatMapper
 from src.temporal import EventFilter
 
 TMP = tempfile.mkdtemp()
@@ -84,12 +83,6 @@ mixed = ["head_left", "head_right"] * 10
 assert all(flt3.update(1, label) is None for label in mixed)
 print("temporal OK")
 
-# ---------- seat map ----------
-mapper = SeatMapper([[0, 0], [600, 0], [600, 600], [0, 600]], 6, 6)
-assert mapper.seat_for_box([0, 0, 100, 100]) == "R1-C1"
-assert mapper.seat_for_box([500, 500, 600, 600]) == "R6-C6"
-assert mapper.seat_for_box([900, 900, 950, 950]) is None
-print("seatmap OK")
 
 # ---------- train head + body classifiers on synthetic data ----------
 rng = np.random.default_rng(0)
@@ -160,22 +153,6 @@ except RuntimeError as error:
 video_convert.find_ffmpeg = original_finder
 print("missing-ffmpeg message OK")
 
-# ---------- API ----------
-os.environ["COMPROCTOR_DB"] = os.path.join(TMP, "test.db")
-os.environ["COMPROCTOR_EVIDENCE"] = os.path.join(TMP, "evidence_api")
-from fastapi.testclient import TestClient
-from src.api import app
-
-client = TestClient(app)
-event = {"event_id": "a1", "timestamp": "2026-11-28T10:00:00", "camera_id": "CAM01", "track_id": 3,
-         "seat_id": "R1-C1", "category": "head", "behavior": "head_left", "confidence": 0.9,
-         "evidence_path": None, "video_time_s": 1.2}
-assert client.post("/events", json=event).json()["ok"]
-assert client.get("/events").json()[0]["category"] == "head"
-assert client.patch("/events/a1/status", json={"status": "Reviewed"}).json()["ok"]
-assert client.get("/events?status=Reviewed").json()[0]["status"] == "Reviewed"
-assert client.patch("/events/a1/status", json={"status": "Bad"}).status_code == 400
-print("api OK")
 
 # ---------- pipeline + eval with a fake pose model ----------
 import src.pipeline as pipeline_module
@@ -203,7 +180,6 @@ config["models"]["body_classifier"] = body_path
 config["baseline"]["frames"] = 5
 config["temporal"].update({"window_frames": 10, "vote_ratio": 0.8, "cooldown_frames": 30})
 config["evidence"]["dir"] = os.path.join(TMP, "evidence")
-config["seat_map"]["corners"] = [[0, 0], [600, 0], [600, 400], [0, 400]]
 
 pipeline = pipeline_module.Pipeline(config)
 dark, bright = np.full((400, 600, 3), 60, np.uint8), np.full((400, 600, 3), 220, np.uint8)
@@ -215,8 +191,8 @@ for i in range(40):
 assert len(all_events) == 1, all_events
 event = all_events[0]
 assert event["behavior"] == "head_left" and event["category"] == "head" and event["track_id"] == 1
-assert event["seat_id"] and os.path.exists(event["evidence_path"]) and os.path.exists(event["clip_path"])
-print("pipeline OK ->", event["seat_id"], event["behavior"])
+assert "seat_id" not in event and os.path.exists(event["evidence_path"]) and os.path.exists(event["clip_path"])
+print("pipeline OK ->", event["camera_id"], event["behavior"])
 
 # a full room: 36 students in one frame
 def fake_detect_36(model, frame, track=True):

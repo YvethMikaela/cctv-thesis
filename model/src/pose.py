@@ -9,7 +9,8 @@ def load_pose_model(path):
 def detect_people(model, frame, track=True):
     """
     Return a list of people in the frame:
-        {"track_id": int, "box": [x1, y1, x2, y2], "xy": (17, 2), "conf": (17,)}
+        {"track_id": int, "box": [x1, y1, x2, y2], "box_conf": float,
+         "xy": (17, 2), "conf": (17,)}
 
     track=True  -> video: uses ByteTrack, IDs stay the same across frames.
     track=False -> still pictures: people are sorted left to right, and
@@ -24,6 +25,7 @@ def detect_people(model, frame, track=True):
         return []
 
     boxes = result.boxes.xyxy.cpu().numpy()
+    box_conf = result.boxes.conf.cpu().numpy() if result.boxes.conf is not None else np.ones(len(boxes))
     keypoints_xy = result.keypoints.xy.cpu().numpy()
     if result.keypoints.conf is not None:
         keypoints_conf = result.keypoints.conf.cpu().numpy()
@@ -36,6 +38,7 @@ def detect_people(model, frame, track=True):
         people.append({
             "track_id": int(ids[i]) if ids is not None else i,
             "box": boxes[i].tolist(),
+            "box_conf": float(box_conf[i]),  # YOLO person score, not a cheating score
             "xy": keypoints_xy[i],
             "conf": keypoints_conf[i],
         })
