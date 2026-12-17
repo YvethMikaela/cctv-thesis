@@ -1,0 +1,137 @@
+"""Week 6: temporal behavior rules.
+
+Input  : a stream of per-frame pose labels for ONE tracked person on ONE camera
+         (head_left, head_right, head_behind, lean, normal, ...).
+Output : possible-risk events. These are NOT proof of cheating; a professor
+         reviews every incident.
+
+Pure Python (no FastAPI / DB) so the rules are easy to test and calibrate.
+Cooldown, incident IDs and evidence capture belong to the Week 7 Event Manager.
+
+ALL NUMBERS BELOW ARE FIRST-DRAFT GUESSES. Calibrate them with labeled test
+videos and normal-movement controls (Weeks 13-14).
+"""
+from collections import deque
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class RuleConfig:
+    # --- repeated head turning ---
+    turn_labels: frozenset = frozenset(
+        {"head_left", "head_right", "head_behind"}
+    )
+    min_turn_seconds: float = 1.0      # one turn must last at least this long
+    turn_repetitions: int = 3          # number of qualifying turns...
+    turn_window_seconds: float = 60.0  # ...inside this time window
+    # --- sustained lateral leaning ---
+    lean_label: str = "lean"
+    min_lean_seconds: float = 5.0      # continuous lean needed to flag
+    # --- smoothing ---
+    # Short dropouts (a missed frame, one "normal" blip) do not break a run.
+    gap_tolerance_seconds: float = 0.5
+
+
+@dataclass
+class BehaviorEvent:
+    behavior_type: str  # "repeated_head_turning" | "sustained_lateral_leaning"
+    start_ts: float
+    end_ts: float
+    detail: str = ""
+
+
+@dataclass
+class _Run:
+    label: str
+    start: float
+    last: float
+    counted: bool = False  # already counted as a turn / already fired
+
+
+@dataclass
+class TrackBehaviorAnalyzer:
+    """Rolling state for one person on one camera."""
+
+    config: RuleConfig = field(default_factory=RuleConfig)
+    _turn_run: _Run | None = None
+    _lean_run: _Run | None = None
+    _turns: deque = field(default_factory=deque)  # (start_ts, counted_at_ts)
+
+    def observe(self, ts: float, label: str | None) -> list[BehaviorEvent]:
+        """Feed one observation. `label=None` means unreliable/no data and is
+        never treated as suspicious. Timestamps must be non-decreasing."""
+        cfg = self.config
+        events: list[BehaviorEvent] = []
+
+        # Close runs that have gone stale (gap longer than the tolerance).
+        if self._turn_run and ts - self._turn_run.last > cfg.gap_tolerance_seconds:
+            self._turn_run = None
+        if self._lean_run and ts - self._lean_run.last > cfg.gap_tolerance_seconds:
+            self._lean_run = None
+
+        # ---- repeated head turning ----
+        if label in cfg.turn_labels:
+            run = self._turn_run
+            if run is None or run.label != label:
+                run = self._turn_run = _Run(label, ts, ts)
+            else:
+                run.last = ts
+            if not run.counted and run.last - run.start >= cfg.min_turn_seconds:
+                run.counted = True
+                self._turns.append((run.start, ts))
+                events.extend(self._check_repeated_turns(ts))
+
+        # ---- sustained lateral leaning ----
+        if label == cfg.lean_label:
+            run = self._lean_run
+            if run is None:
+                run = self._lean_run = _Run(label, ts, ts)
+            else:
+                run.last = ts
+            if not run.counted and run.last - run.start >= cfg.min_lean_seconds:
+                run.counted = True  # fire once per continuous lean
+                events.append(
+                    BehaviorEvent(
+                        "sustained_lateral_leaning", run.start, ts,
+                        f"lean held >= {cfg.min_lean_seconds}s",
+                    )
+                )
+
+        return events
+
+    def _check_repeated_turns(self, now: float) -> list[BehaviorEvent]:
+        cfg = self.config
+        while self._turns and now - self._turns[0][1] > cfg.turn_window_seconds:
+            self._turns.popleft()
+        if len(self._turns) >= cfg.turn_repetitions:
+            first_start = self._turns[0][0]
+            n = len(self._turns)
+            self._turns.clear()  # reset so the same turns are not reused
+            return [
+                BehaviorEvent(
+                    "repeated_head_turning", first_start, now,
+                    f"{n} turns within {cfg.turn_window_seconds:.0f}s",
+                )
+            ]
+        return []
+
+
+class BehaviorAnalyzer:
+    """One TrackBehaviorAnalyzer per (session, camera, track).
+
+    Keyed by camera so the same tracker ID on two cameras is never mixed.
+    """
+
+    def __init__(self, config: RuleConfig | None = None):
+        self.config = config or RuleConfig()
+        self._by_track: dict[tuple[int, int, int], TrackBehaviorAnalyzer] = {}
+
+    def observe(
+        self, session_id: int, camera_id: int, track_id: int,
+        ts: float, label: str | None,
+    ) -> list[BehaviorEvent]:
+        key = (session_id, camera_id, track_id)
+        analyzer = self._by_track.get(key)
+        if analyzer is None:
+            analyzer = self._by_track[key] = TrackBehaviorAnalyzer(self.config)
+        return analyzer.observe(ts, label)
