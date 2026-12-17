@@ -4,14 +4,36 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import (
+    Depends, FastAPI, File, HTTPException, Query, Request, UploadFile,
+)
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
+from auth import (
+    DUMMY_HASH,
+    check_login_allowed,
+    clear_failed_logins,
+    create_access_token,
+    record_failed_login,
+    require_any,
+    require_pipeline,
+    require_professor,
+    verify_password,
+)
+from config import settings
 from database import Base, engine, get_db
+from evidence import (
+    MAX_EVIDENCE_BYTES,
+    detect_image_type,
+    resolve_evidence_path,
+    save_evidence,
+)
 from event_manager import DEFAULT_COOLDOWN_SECONDS
-from models import CameraStatus, Incident, MonitoringSession, Track
+from models import CameraStatus, Incident, MonitoringSession, Track, User
 from schemas import (
+    check_evidence_path,
     CameraCount,
     CameraCreate,
     CameraOut,
@@ -24,6 +46,8 @@ from schemas import (
     IncidentReviewUpdate,
     SessionCreate,
     SessionOut,
+    Token,
+    UserOut,
 )
 from timeutil import to_utc
 
@@ -70,14 +94,47 @@ def home():
     return {"message": "ComProctor API is running"}
 
 
+# ---------- auth ----------
+
+@app.post("/auth/login", response_model=Token)
+def login(
+    form: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    username = form.username.strip().lower()
+    check_login_allowed(username)
+
+    user = db.query(User).filter(User.username == username).first()
+    password_ok = verify_password(
+        form.password, user.password_hash if user else DUMMY_HASH
+    )
+    if user is None or not password_ok or not user.is_active:
+        record_failed_login(username)
+        raise HTTPException(
+            401, "Incorrect username or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    clear_failed_logins(username)
+    return Token(
+        access_token=create_access_token(user.id),
+        expires_in=settings.access_token_minutes * 60,
+    )
+
+
+@app.get("/auth/me", response_model=UserOut)
+def me(user: User = Depends(require_professor)):
+    return user
+
+
 # ---------- cameras ----------
 
-@app.get("/cameras", response_model=list[CameraOut])
+@app.get("/cameras", dependencies=[Depends(require_any)], response_model=list[CameraOut])
 def list_cameras(db: Session = Depends(get_db)):
     return db.query(CameraStatus).order_by(CameraStatus.id).all()
 
 
-@app.post("/cameras", response_model=CameraOut, status_code=201)
+@app.post("/cameras", dependencies=[Depends(require_any)], response_model=CameraOut, status_code=201)
 def register_camera(request: CameraCreate, db: Session = Depends(get_db)):
     exists = (
         db.query(CameraStatus)
@@ -98,7 +155,7 @@ def register_camera(request: CameraCreate, db: Session = Depends(get_db)):
     return camera
 
 
-@app.put("/cameras/{camera_id}/status", response_model=CameraOut)
+@app.put("/cameras/{camera_id}/status", dependencies=[Depends(require_any)], response_model=CameraOut)
 def update_camera_status(
     camera_id: int,
     request: CameraStatusUpdate,
@@ -114,12 +171,12 @@ def update_camera_status(
 
 # ---------- monitoring sessions ----------
 
-@app.get("/sessions", response_model=list[SessionOut])
+@app.get("/sessions", dependencies=[Depends(require_any)], response_model=list[SessionOut])
 def list_sessions(db: Session = Depends(get_db)):
     return db.query(MonitoringSession).order_by(MonitoringSession.id).all()
 
 
-@app.post("/sessions/start", response_model=SessionOut, status_code=201)
+@app.post("/sessions/start", dependencies=[Depends(require_professor)], response_model=SessionOut, status_code=201)
 def start_session(request: SessionCreate, db: Session = Depends(get_db)):
     active = (
         db.query(MonitoringSession)
@@ -140,7 +197,7 @@ def start_session(request: SessionCreate, db: Session = Depends(get_db)):
     return session
 
 
-@app.post("/sessions/{session_id}/stop", response_model=SessionOut)
+@app.post("/sessions/{session_id}/stop", dependencies=[Depends(require_professor)], response_model=SessionOut)
 def stop_session(session_id: int, db: Session = Depends(get_db)):
     session = get_session_or_404(db, session_id)
     if session.status != "running":
@@ -155,12 +212,12 @@ def stop_session(session_id: int, db: Session = Depends(get_db)):
 
 # ---------- tracking ingestion (Week 5) ----------
 
-@app.post("/detections", response_model=DetectionAck, status_code=201)
+@app.post("/detections", dependencies=[Depends(require_pipeline)], response_model=DetectionAck, status_code=201)
 def ingest_detections(batch: DetectionBatch, db: Session = Depends(get_db)):
     get_running_session(db, batch.session_id)
     camera = get_camera_or_404(db, batch.camera_id)
 
-    frame_ts = to_utc(batch.frame_ts)
+    frame_ts = to_utc(batch.timestamp)
     ids = [t.track_id for t in batch.tracks]
 
     existing = {}
@@ -178,7 +235,7 @@ def ingest_detections(batch: DetectionBatch, db: Session = Depends(get_db)):
 
     new_tracks = 0
     for obs in batch.tracks:
-        bbox = obs.bbox.model_dump()
+        box = list(obs.box)
         track = existing.get(obs.track_id)
         if track is None:
             db.add(
@@ -188,9 +245,10 @@ def ingest_detections(batch: DetectionBatch, db: Session = Depends(get_db)):
                     track_id=obs.track_id,
                     first_seen=frame_ts,
                     last_seen=frame_ts,
-                    last_bbox=bbox,
+                    last_box=box,
                     last_person_confidence=obs.person_confidence,
-                    last_pose_label=obs.pose_label,
+                    last_head=obs.head,
+                    last_body=obs.body,
                     last_head_yaw=obs.head_yaw,
                     last_torso_tilt=obs.torso_tilt,
                 )
@@ -200,9 +258,10 @@ def ingest_detections(batch: DetectionBatch, db: Session = Depends(get_db)):
             # Ignore out-of-order frames for the "latest" fields
             if frame_ts >= to_utc(track.last_seen):
                 track.last_seen = frame_ts
-                track.last_bbox = bbox
+                track.last_box = box
                 track.last_person_confidence = obs.person_confidence
-                track.last_pose_label = obs.pose_label
+                track.last_head = obs.head
+                track.last_body = obs.body
                 track.last_head_yaw = obs.head_yaw
                 track.last_torso_tilt = obs.torso_tilt
             if frame_ts < to_utc(track.first_seen):
@@ -232,8 +291,7 @@ def _camera_count(
     )
 
 
-@app.get(
-    "/sessions/{session_id}/cameras/{camera_id}/counts",
+@app.get("/sessions/{session_id}/cameras/{camera_id}/counts", dependencies=[Depends(require_any)],
     response_model=CameraCount,
 )
 def camera_counts(
@@ -247,7 +305,7 @@ def camera_counts(
     return _camera_count(db, session_id, camera, window_seconds)
 
 
-@app.get("/sessions/{session_id}/counts", response_model=list[CameraCount])
+@app.get("/sessions/{session_id}/counts", dependencies=[Depends(require_any)], response_model=list[CameraCount])
 def all_camera_counts(
     session_id: int,
     window_seconds: int = Query(COUNT_NOTE_WINDOW_DEFAULT, ge=1, le=3600),
@@ -272,7 +330,7 @@ def _filtered_incidents(db, session_id, review_status, camera_id):
     return query.order_by(Incident.start_ts.desc(), Incident.id.desc())
 
 
-@app.post("/incidents", response_model=IncidentOut, status_code=201)
+@app.post("/incidents", dependencies=[Depends(require_pipeline)], response_model=IncidentOut, status_code=201)
 def create_incident(request: IncidentCreate, db: Session = Depends(get_db)):
     get_running_session(db, request.session_id)
     get_camera_or_404(db, request.camera_id)
@@ -336,7 +394,7 @@ def create_incident(request: IncidentCreate, db: Session = Depends(get_db)):
     return incident
 
 
-@app.get("/incidents", response_model=list[IncidentOut])
+@app.get("/incidents", dependencies=[Depends(require_any)], response_model=list[IncidentOut])
 def list_incidents(
     session_id: int | None = None,
     review_status: Literal["Pending", "Reviewed", "Dismissed"] | None = None,
@@ -347,7 +405,7 @@ def list_incidents(
 
 
 # NOTE: /incidents/export must be declared before /incidents/{incident_id}
-@app.get("/incidents/export")
+@app.get("/incidents/export", dependencies=[Depends(require_professor)])
 def export_incidents(
     session_id: int | None = None,
     review_status: Literal["Pending", "Reviewed", "Dismissed"] | None = None,
@@ -387,7 +445,7 @@ def export_incidents(
     )
 
 
-@app.get("/incidents/{incident_id}", response_model=IncidentOut)
+@app.get("/incidents/{incident_id}", dependencies=[Depends(require_any)], response_model=IncidentOut)
 def get_incident(incident_id: int, db: Session = Depends(get_db)):
     incident = db.get(Incident, incident_id)
     if incident is None:
@@ -395,7 +453,82 @@ def get_incident(incident_id: int, db: Session = Depends(get_db)):
     return incident
 
 
-@app.put("/incidents/{incident_id}/extend", response_model=IncidentOut)
+# ---------- evidence (Week 11) ----------
+
+@app.post(
+    "/incidents/{incident_id}/evidence",
+    response_model=IncidentOut,
+    dependencies=[Depends(require_pipeline)],
+)
+def upload_evidence(
+    incident_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """The AI pipeline attaches the annotated image to an incident."""
+    incident = db.get(Incident, incident_id)
+    if incident is None:
+        raise HTTPException(404, "Incident not found.")
+
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_EVIDENCE_BYTES + 100_000:
+        raise HTTPException(413, "Evidence image is too large (max 5 MB).")
+    data = file.file.read(MAX_EVIDENCE_BYTES + 1)
+    if len(data) > MAX_EVIDENCE_BYTES:
+        raise HTTPException(413, "Evidence image is too large (max 5 MB).")
+
+    kind = detect_image_type(data[:16])
+    if kind is None:
+        raise HTTPException(415, "Evidence must be a JPEG or PNG image.")
+    ext, _ = kind
+
+    relative = incident.evidence_path or (
+        f"session{incident.session_id}/camera{incident.camera_id}/"
+        f"incident{incident.id}.{ext}"
+    )
+    try:
+        check_evidence_path(relative)
+        save_evidence(relative, data)
+    except ValueError:
+        raise HTTPException(422, "Unsafe evidence path on this incident.")
+
+    incident.evidence_path = relative
+    db.commit()
+    db.refresh(incident)
+    return incident
+
+
+@app.get(
+    "/incidents/{incident_id}/evidence",
+    dependencies=[Depends(require_professor)],
+)
+def get_evidence(incident_id: int, db: Session = Depends(get_db)):
+    """The professor's app downloads the image here (login required)."""
+    incident = db.get(Incident, incident_id)
+    if incident is None:
+        raise HTTPException(404, "Incident not found.")
+
+    path = resolve_evidence_path(incident.evidence_path)
+    if path is None or not path.is_file():
+        raise HTTPException(404, "No evidence image for this incident.")
+
+    with open(path, "rb") as f:
+        kind = detect_image_type(f.read(16))
+    if kind is None:
+        raise HTTPException(415, "Stored evidence is not a valid image.")
+
+    return FileResponse(
+        path,
+        media_type=kind[1],
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.put("/incidents/{incident_id}/extend", dependencies=[Depends(require_pipeline)], response_model=IncidentOut)
 def extend_incident(
     incident_id: int,
     request: IncidentExtend,
@@ -416,7 +549,7 @@ def extend_incident(
     return incident
 
 
-@app.put("/incidents/{incident_id}/review", response_model=IncidentOut)
+@app.put("/incidents/{incident_id}/review", dependencies=[Depends(require_professor)], response_model=IncidentOut)
 def review_incident(
     incident_id: int,
     request: IncidentReviewUpdate,

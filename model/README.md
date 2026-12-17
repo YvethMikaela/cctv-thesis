@@ -1,8 +1,9 @@
 # COMPROCTOR: AI modeling part
 
 ```
-Frame -> YOLO11-pose + ByteTrack -> features -> HEAD classifier ─┐
-                                              └> BODY classifier ─┴-> majority vote -> alert + evidence -> FastAPI -> app
+Camera A ─┐  (one thread per camera, own tracker; track IDs never merged)
+Camera B ─┴> YOLO11-pose + ByteTrack -> features -> HEAD + BODY classifiers (per-frame labels)
+            -> backend rules + event manager (../backend) -> incident + evidence upload -> FastAPI -> app
 ```
 
 - **Head classifier:** `normal`, `head_left`, `head_right`, `head_behind`, `head_forward_peek`
@@ -42,14 +43,32 @@ Trains both classifiers and writes, for each, to `evaluation/head/` and `evaluat
 (measured on participants held out of training). Models are saved to `models/`.
 
 ### 3. Run
-```bash
-uvicorn src.api:app --host 0.0.0.0 --port 8000     # terminal 1 (backend)
-python run.py --show                                # terminal 2 (pipeline)
-python run.py --source clips/test1.mp4 --show --no-send   # test on a video
+The backend needs a professor account and gives the pipeline a key:
+```powershell
+cd ..\backend
+python create_user.py <username>                        # once: professor login for the app
+uvicorn main:app --host 0.0.0.0 --port 8000             # terminal 1
 ```
+The pipeline key is `pipeline_api_key` in `backend/app_secrets.json` (created on the first backend start).
+Never commit that file or write the key or the CCTV password in a file.
+```powershell
+# terminal 2, in model/
+$env:PIPELINE_API_KEY = "<pipeline_api_key from backend/app_secrets.json>"
+$env:CCTV_URL = "rtsp://192.168.1.10:554/..."           # Camera A reads it (source: env:CCTV_URL)
+python run.py --show
+python run.py --source "Camera A=clips/a.mp4" --source "Camera B=clips/b.mp4" --show
+python run.py --no-send --show                          # AI only, nothing sent
+```
+- Cameras are listed in `configs/config.yaml` -> `cameras` (name + source). Each runs in its own thread.
+- Nothing is recorded until a monitoring session is running. The professor starts it in the mobile app.
 - The first `baseline.frames` frames per student are calibration (students must sit normally).
-- Majority vote (`configs/config.yaml` -> `temporal`): an alert fires when 80% of a student's last 20 frames show the same behavior, then a cooldown applies. One flickering frame does not break it.
-- Alerts save an annotated image plus the 5 seconds before the alert to `evidence/`, and post to the API.
+- Every frame sends each student's `box` [x1, y1, x2, y2], `head` label and `body` label to `POST /detections`.
+- The head/body labels go to the backend's rules (`../backend/behavior_rules.py`): repeated head turning
+  (head_left/right/behind) and sustained lateral leaning (lean). The event manager (`../backend/event_manager.py`)
+  turns rule hits into one incident per continuous behavior, then extends it instead of duplicating it.
+- For each new incident, the annotated image is uploaded to the backend (`POST /incidents/{id}/evidence`);
+  the app downloads it from `GET /incidents/{id}/evidence`. The 5 seconds before it (`.mp4`) stay in `evidence/`.
+- Track counts are sent every `backend.detections_interval_seconds` per camera.
 
 ### 4. Evaluate on recorded test videos
 Fill `data/ground_truth.csv` (see `data/ground_truth_example.csv`), then:
@@ -58,19 +77,11 @@ python eval.py --truth data/ground_truth.csv --tolerance 2.0
 ```
 Writes to `evaluation/events/`: `metrics.csv` (TP/FP/FN, precision, recall, F1 per behavior), `test_results.csv` (every alert and every ground-truth event with its outcome), `confusion_matrix.png`, `efficiency.txt` (FPS, latency).
 
-### 5. Seat mapping
-Set `seat_map.corners` in the config to the four corners of the seating area as seen by each camera (top-left, top-right, bottom-right, bottom-left, in pixels). Events then carry seat IDs like `R3-C4`. One config per camera. If two cameras flag the same seat, merge those alerts in the API by seat and time window.
+## Backend (for the app)
 
-## API (for the app)
-
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/events` | pipeline sends an alert (has `category`: head or body) |
-| GET | `/events?status=Pending` | list alerts |
-| PATCH | `/events/{id}/status` | `Pending`, `Reviewed` or `Dismissed` |
-| GET | `/evidence/<file>` | image/clip for the alert |
-
-Interactive docs: `http://localhost:8000/docs`
+There is one backend: `../backend` (FastAPI + SQLite). Its interactive docs are at `http://localhost:8000/docs`.
+The pipeline uses `/cameras`, `/sessions`, `/detections`, `/incidents` and `/incidents/{id}/extend`;
+the app uses the same API for sessions, per-camera counts, incidents and the Pending/Reviewed/Dismissed review.
 
 ## Jetson deployment
 ```bash

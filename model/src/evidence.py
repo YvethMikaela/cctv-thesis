@@ -27,8 +27,16 @@ class ClipBuffer:
         self.fps = fps
         self.max_width = max_width
         self.frames = deque(maxlen=int(seconds * fps))
+        self._last_kept = None
 
-    def add(self, frame):
+    def add(self, frame, timestamp=None):
+        """Keep at most `fps` frames per second of real time, so a saved clip
+        is really `seconds` long and plays at normal speed, whatever the
+        camera's frame rate. Without a timestamp every frame is kept."""
+        if timestamp is not None:
+            if self._last_kept is not None and timestamp - self._last_kept < 1.0 / self.fps - 1e-6:
+                return
+            self._last_kept = timestamp
         height, width = frame.shape[:2]
         if width > self.max_width:
             scale = self.max_width / width
@@ -36,11 +44,14 @@ class ClipBuffer:
         self.frames.append(frame.copy())
 
     def save(self, out_dir, track_id, behavior):
+        name = f"{datetime.now():%Y%m%d_%H%M%S_%f}_id{track_id}_{behavior}.mp4"
+        return self.save_to(os.path.join(out_dir, name))
+
+    def save_to(self, path):
+        """Write the buffered frames to `path` (.mp4). Returns the path, or None if empty."""
         if not self.frames:
             return None
-        os.makedirs(out_dir, exist_ok=True)
-        name = f"{datetime.now():%Y%m%d_%H%M%S_%f}_id{track_id}_{behavior}.mp4"
-        path = os.path.join(out_dir, name)
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         height, width = self.frames[0].shape[:2]
         writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (width, height))
         for frame in self.frames:
@@ -50,3 +61,4 @@ class ClipBuffer:
 
     def clear(self):
         self.frames.clear()
+        self._last_kept = None

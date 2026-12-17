@@ -126,7 +126,7 @@ P01_session1_000000.jpg,3,head_left,normal,P103
 P01_session1_000000.jpg,4,head_left,normal,P104
 P01_session1_000020.jpg,0,normal,normal,P100
 P01_session1_000020.jpg,1,normal,normal,P101
-P01_session1_000020.jpg,2,head_righ,normal,P102
+P01_session1_000020.jpg,2,head_right,normal,P102
 P01_session1_000020.jpg,3,head_left,normal,P103
 P01_session1_000020.jpg,4,head_behind,normal,P104
 P01_session1_000040.jpg,0,normal,normal,P100
@@ -584,7 +584,7 @@ P01_session1_001720.jpg,4,normal,normal,P103
 P01_session1_001720.jpg,5,normal,normal,P104
 P01_session1_001740.jpg,0,normal,normal,P100
 P01_session1_001740.jpg,1,normal,normal,P101
-P01_session1_001740.jpg,2,head_lright,lean,P102
+P01_session1_001740.jpg,2,head_right,lean,P102
 P01_session1_001740.jpg,3,normal,normal,P103
 P01_session1_001740.jpg,4,normal,normal,P104
 P01_session1_001760.jpg,0,normal,normal,P100
