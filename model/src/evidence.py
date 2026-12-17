@@ -27,8 +27,16 @@ class ClipBuffer:
         self.fps = fps
         self.max_width = max_width
         self.frames = deque(maxlen=int(seconds * fps))
+        self._last_kept = None
 
-    def add(self, frame):
+    def add(self, frame, timestamp=None):
+        """Keep at most `fps` frames per second of real time, so a saved clip
+        is really `seconds` long and plays at normal speed, whatever the
+        camera's frame rate. Without a timestamp every frame is kept."""
+        if timestamp is not None:
+            if self._last_kept is not None and timestamp - self._last_kept < 1.0 / self.fps - 1e-6:
+                return
+            self._last_kept = timestamp
         height, width = frame.shape[:2]
         if width > self.max_width:
             scale = self.max_width / width
@@ -53,3 +61,4 @@ class ClipBuffer:
 
     def clear(self):
         self.frames.clear()
+        self._last_kept = None

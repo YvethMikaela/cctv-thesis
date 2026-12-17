@@ -15,7 +15,7 @@ pytest.importorskip("cv2")
 
 MODEL_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "model"))
 sys.path.insert(0, MODEL_DIR)
-from src.backend_link import BackendClient, CameraLink, combined_pose_label  # noqa: E402
+from src.backend_link import BackendClient, CameraLink, clean_box, clean_label, HEAD_LABELS  # noqa: E402
 
 FPS = 10
 FRAME = np.zeros((240, 320, 3), np.uint8)
@@ -49,8 +49,10 @@ TURNS = [("head_left", "normal", 1.5), ("normal", "normal", 2),
 
 
 @pytest.fixture()
-def links(client, tmp_path):
-    backend = BackendClient("http://test", http=client)
+def links(client, pipeline_only, tmp_path):
+    # The pipeline only has the X-API-Key, exactly like the live run.
+    # The professor (client) starts the session, as the mobile app would.
+    backend = BackendClient("http://test", http=pipeline_only)
     session = client.post("/sessions/start", json={"session_name": "Quiz 1"}).json()
     backend.refresh_session()
     assert backend.session_id == session["id"]
@@ -77,7 +79,9 @@ def test_repeated_head_turning_creates_one_incident_with_evidence(links):
     assert inc["behavior_type"] == "repeated_head_turning"
     assert inc["camera_name"] == "Camera A" and inc["track_id"] == 1
     assert inc["review_status"] == "Pending"
-    assert os.path.isfile(os.path.join(links["evidence"], inc["evidence_path"]))
+    assert inc["evidence_available"] is True
+    image = c.get(f"/incidents/{inc['id']}/evidence")
+    assert image.status_code == 200 and image.headers["content-type"] == "image/jpeg"
 
     # More turning soon after -> same incident is extended, not duplicated.
     play(a, TURNS, t)
@@ -137,8 +141,25 @@ def test_detections_are_throttled(links):
     assert sent == 4
 
 
-def test_combined_pose_label():
-    assert combined_pose_label("head_left", "lean") == "head_left"
-    assert combined_pose_label("normal", "lean") == "lean"
-    assert combined_pose_label("normal", "normal") == "normal"
-    assert combined_pose_label("calibrating", "calibrating") is None
+def test_head_and_body_are_sent_separately(links):
+    a, backend = links["a"], links["backend"]
+    a.observe(FRAME, [det(1, "head_left", "lean"), det(2, "calibrating", "calibrating")], time.time())
+    kind, payload = backend._jobs.get_nowait()[:2]
+    assert kind == "detections" and "timestamp" in payload
+    tracks = {t["track_id"]: t for t in payload["tracks"]}
+    assert tracks[1]["head"] == "head_left" and tracks[1]["body"] == "lean"
+    assert tracks[1]["box"] == [10.0, 10.0, 100.0, 200.0]
+    assert tracks[2]["head"] is None and tracks[2]["body"] is None
+    backend.run_job((kind, payload))  # the backend accepts this payload
+
+
+def test_pipeline_needs_the_api_key():
+    with pytest.raises(ValueError):
+        BackendClient("http://localhost:8000", api_key=None)
+
+
+def test_label_and_box_cleaning():
+    assert clean_label("head_left", HEAD_LABELS) == "head_left"
+    assert clean_label("calibrating", HEAD_LABELS) is None
+    assert clean_box([-5, 10, 100, 200]) == [0.0, 10.0, 100.0, 200.0]
+    assert clean_box([50, 10, 40, 200]) is None

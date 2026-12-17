@@ -3,7 +3,7 @@
 ```
 Camera A ─┐  (one thread per camera, own tracker; track IDs never merged)
 Camera B ─┴> YOLO11-pose + ByteTrack -> features -> HEAD + BODY classifiers (per-frame labels)
-            -> backend rules + event manager (../backend) -> evidence + incident -> FastAPI -> app
+            -> backend rules + event manager (../backend) -> incident + evidence upload -> FastAPI -> app
 ```
 
 - **Head classifier:** `normal`, `head_left`, `head_right`, `head_behind`, `head_forward_peek`
@@ -43,21 +43,31 @@ Trains both classifiers and writes, for each, to `evaluation/head/` and `evaluat
 (measured on participants held out of training). Models are saved to `models/`.
 
 ### 3. Run
-```bash
-cd ../backend && uvicorn main:app --host 0.0.0.0 --port 8000      # terminal 1 (the one backend)
-python run.py --show                                               # terminal 2 (both cameras)
-python run.py --show --session-name "Quiz 1"                       # also start a session if none is running
+The backend needs a professor account and gives the pipeline a key:
+```powershell
+cd ..\backend
+python create_user.py <username>                        # once: professor login for the app
+uvicorn main:app --host 0.0.0.0 --port 8000             # terminal 1
+```
+The pipeline key is `pipeline_api_key` in `backend/app_secrets.json` (created on the first backend start).
+Never commit that file or write the key or the CCTV password in a file.
+```powershell
+# terminal 2, in model/
+$env:PIPELINE_API_KEY = "<pipeline_api_key from backend/app_secrets.json>"
+$env:CCTV_URL = "rtsp://192.168.1.10:554/..."           # Camera A reads it (source: env:CCTV_URL)
+python run.py --show
 python run.py --source "Camera A=clips/a.mp4" --source "Camera B=clips/b.mp4" --show
-python run.py --no-send --show                                     # AI only, nothing sent
+python run.py --no-send --show                          # AI only, nothing sent
 ```
 - Cameras are listed in `configs/config.yaml` -> `cameras` (name + source). Each runs in its own thread.
-- Nothing is recorded until a monitoring session is running (started from the mobile app, or `--session-name`).
+- Nothing is recorded until a monitoring session is running. The professor starts it in the mobile app.
 - The first `baseline.frames` frames per student are calibration (students must sit normally).
-- Per-frame head/body labels go to the backend's rules (`../backend/behavior_rules.py`): repeated head turning
+- Every frame sends each student's `box` [x1, y1, x2, y2], `head` label and `body` label to `POST /detections`.
+- The head/body labels go to the backend's rules (`../backend/behavior_rules.py`): repeated head turning
   (head_left/right/behind) and sustained lateral leaning (lean). The event manager (`../backend/event_manager.py`)
   turns rule hits into one incident per continuous behavior, then extends it instead of duplicating it.
-- For each new incident, an annotated image and the seconds before it (`.mp4`) are saved to `../evidence/`
-  at the incident's `evidence_path`.
+- For each new incident, the annotated image is uploaded to the backend (`POST /incidents/{id}/evidence`);
+  the app downloads it from `GET /incidents/{id}/evidence`. The 5 seconds before it (`.mp4`) stay in `evidence/`.
 - Track counts are sent every `backend.detections_interval_seconds` per camera.
 
 ### 4. Evaluate on recorded test videos

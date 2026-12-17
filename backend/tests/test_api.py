@@ -80,7 +80,7 @@ def test_detection_rejected_for_unknown_camera_or_session(setup):
     r = setup["client"].post(
         "/detections",
         json={"session_id": 999, "camera_id": setup["a"],
-              "frame_ts": iso(), "tracks": []},
+              "timestamp": iso(), "tracks": []},
     )
     assert r.status_code == 404
 
@@ -224,14 +224,14 @@ def test_csv_export(setup):
 
 def test_pose_fields_are_optional_and_validated(setup):
     ok = person(1)
-    ok.update({"pose_label": "head_left", "head_yaw": -35.5, "torso_tilt": 4.0})
+    ok.update({"head": "head_left", "body": "lean", "head_yaw": -35.5, "torso_tilt": 4.0})
     assert send(setup, setup["a"], [ok]).status_code == 201
 
     no_pose = person(2)  # unreliable data: no pose fields at all
     assert send(setup, setup["a"], [no_pose]).status_code == 201
 
     bad = person(3)
-    bad["pose_label"] = "cheating"
+    bad["head"] = "cheating"
     assert send(setup, setup["a"], [bad]).status_code == 422
     bad = person(4)
     bad["head_yaw"] = 400

@@ -12,8 +12,13 @@ pipeline's side of that connection.
       - saves evidence image + clip
       - queues HTTP jobs  ───────────────────>  POST /detections
                                                 POST /incidents
+                                                POST /incidents/{id}/evidence
                                                 PUT  /incidents/{id}/extend
                                                 PUT  /cameras/{id}/status
+
+Every request carries the X-API-Key header (the backend's PIPELINE_API_KEY).
+The monitoring session is started by the professor in the mobile app; the
+pipeline only waits for it.
 
 The behavior rules and the event manager are imported from backend/ so the
 pipeline and the backend always use the same thresholds and incident logic
@@ -21,7 +26,9 @@ pipeline and the backend always use the same thresholds and incident logic
 
 HTTP calls run on the sender thread, so a slow or offline backend never slows
 the video loop. If the backend is down, detection batches are dropped (the
-counts are only "live" anyway) and evidence is still saved to disk.
+counts are only "live" anyway). The evidence image is uploaded to the backend,
+which keeps it in its own protected evidence folder; the clip of the seconds
+before the alert stays on the pipeline computer (model/evidence/).
 """
 import os
 import queue
@@ -40,42 +47,50 @@ if _BACKEND_DIR not in sys.path:
 from behavior_rules import BehaviorAnalyzer  # noqa: E402  (backend/behavior_rules.py)
 from event_manager import EventManager  # noqa: E402  (backend/event_manager.py)
 
-# Must match PoseLabel in backend/schemas.py. Anything else is sent as None.
-BACKEND_POSE_LABELS = {
-    "head_left", "head_right", "head_behind", "head_forward_peek",
-    "arm_extended", "lean", "normal",
-}
+# Must match HeadLabel / BodyLabel in backend/schemas.py. Anything else
+# (e.g. "calibrating") is sent as None = not reliable, never suspicious.
+HEAD_LABELS = {"head_left", "head_right", "head_behind", "head_forward_peek", "normal"}
+BODY_LABELS = {"arm_extended", "lean", "normal"}
+MAX_EVIDENCE_BYTES = 5 * 1024 * 1024  # backend limit per image
 
 
 def iso(epoch_seconds):
     return datetime.fromtimestamp(epoch_seconds, timezone.utc).isoformat()
 
 
-def combined_pose_label(head, body):
-    """The backend keeps one pose label per person per frame (for display).
-    A non-normal head label wins, then a non-normal body label, then normal."""
-    for label in (head, body):
-        if label in BACKEND_POSE_LABELS and label != "normal":
-            return label
-    if "normal" in (head, body):
-        return "normal"
-    return None  # e.g. "calibrating": not reliable yet, never suspicious
+def clean_label(label, allowed):
+    return label if label in allowed else None
 
 
-def to_bbox(box):
+def clean_box(box):
+    """[x1, y1, x2, y2] as the backend expects it, or None if not usable."""
     x1, y1, x2, y2 = (max(0.0, float(v)) for v in box)
     if x2 <= x1 or y2 <= y1:
         return None
-    return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+    return [x1, y1, x2, y2]
+
+
+def encode_jpeg(image, max_bytes=MAX_EVIDENCE_BYTES):
+    """JPEG bytes under the backend's size limit (lower quality if needed)."""
+    for quality in (90, 75, 60, 45):
+        ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if ok and len(data) <= max_bytes:
+            return data.tobytes()
+    return None
 
 
 class BackendClient:
     """Shared by all cameras: knows the running session and sends HTTP jobs in order."""
 
-    def __init__(self, url, session_name=None, http=None, queue_size=500,
+    def __init__(self, url, api_key=None, http=None, queue_size=500,
                  session_refresh_seconds=3.0):
-        self.http = http or httpx.Client(base_url=url.rstrip("/"), timeout=5)
-        self.session_name = session_name  # if set, start a session when none is running
+        if http is None:
+            if not api_key:
+                raise ValueError("The backend needs the pipeline API key "
+                                 "(set PIPELINE_API_KEY, see model/README.md).")
+            http = httpx.Client(base_url=url.rstrip("/"), timeout=5,
+                                headers={"X-API-Key": api_key})
+        self.http = http
         self.session_refresh_seconds = session_refresh_seconds
         self.session_id = None
         self._last_refresh = 0.0
@@ -101,12 +116,12 @@ class BackendClient:
         """Find the running monitoring session (started from the mobile app)."""
         self._last_refresh = time.monotonic()
         try:
-            sessions = self.http.get("/sessions").json()
-            running = [s["id"] for s in sessions if s["status"] == "running"]
-            if not running and self.session_name:
-                response = self.http.post("/sessions/start", json={"session_name": self.session_name})
-                if response.status_code == 201:
-                    running = [response.json()["id"]]
+            response = self.http.get("/sessions")
+            if response.status_code in (401, 403):
+                self._warn("backend refused the pipeline API key (check PIPELINE_API_KEY)")
+                return self.session_id
+            response.raise_for_status()
+            running = [s["id"] for s in response.json() if s["status"] == "running"]
         except httpx.HTTPError as error:
             self._warn(f"backend not reachable: {error}")
             return self.session_id
@@ -160,7 +175,7 @@ class BackendClient:
                 if response.status_code == 409:  # session stopped from the app
                     self.refresh_session()
             elif kind == "create":
-                _, payload, link = job
+                _, payload, link, image = job
                 response = self.http.post("/incidents", json=payload)
                 incident_id = None
                 if response.status_code == 201:
@@ -171,6 +186,12 @@ class BackendClient:
                     detail = response.json().get("detail")
                     if isinstance(detail, dict):
                         incident_id = detail.get("existing_incident_id")
+                if response.status_code == 201 and image is not None:
+                    upload = self.http.post(
+                        f"/incidents/{incident_id}/evidence",
+                        files={"file": ("evidence.jpg", image, "image/jpeg")})
+                    if upload.status_code >= 400:
+                        self._warn(f"evidence not uploaded ({upload.status_code}): {upload.text[:200]}")
                 if incident_id is not None:
                     link.manager.record_incident_id(
                         payload["session_id"], payload["camera_id"], payload["track_id"],
@@ -214,6 +235,7 @@ class CameraLink:
         self.head_rules = BehaviorAnalyzer()
         self.body_rules = BehaviorAnalyzer()
         self.manager = EventManager(capture_evidence=self._capture_evidence)
+        self._images = {}  # evidence_path -> JPEG bytes waiting for upload
         self._last_sent = None
         self._frame = None
         self._boxes = {}
@@ -255,7 +277,7 @@ class CameraLink:
                     "start_ts": iso(decision.start_ts),
                     "end_ts": iso(decision.end_ts),
                     "evidence_path": decision.evidence_path,
-                }, self))
+                }, self, self._images.pop(decision.evidence_path, None)))
             elif decision.action == "extend":
                 self.client.submit(("extend", decision.incident_id, iso(decision.end_ts)))
         return decisions
@@ -263,31 +285,30 @@ class CameraLink:
     def _send_detections(self, session_id, detections, epoch_ts):
         tracks = []
         for d in detections:
-            bbox = to_bbox(d["box"])
-            if bbox is None:
+            box = clean_box(d["box"])
+            if box is None:
                 continue
             tracks.append({
                 "track_id": int(d["track_id"]),
-                "bbox": bbox,
+                "box": box,
                 "person_confidence": float(min(1.0, max(0.0, d.get("person_conf", 1.0)))),
-                "pose_label": combined_pose_label(d["head"], d["body"]),
+                "head": clean_label(d["head"], HEAD_LABELS),
+                "body": clean_label(d["body"], BODY_LABELS),
             })
         self.client.submit(("detections", {
             "session_id": session_id,
             "camera_id": self.camera_id,
-            "frame_ts": iso(epoch_ts),
+            "timestamp": iso(epoch_ts),
             "tracks": tracks[:200],  # backend limit per frame
         }), droppable=True)
         self._last_sent = epoch_ts
 
     def _capture_evidence(self, session_id, camera_id, track_id, event, relative_path):
-        """Called by the event manager for every NEW incident. Saves the frame
-        with the person boxed, plus the seconds before it as a clip, at the
-        path the backend will store (inside the evidence folder)."""
+        """Called by the event manager for every NEW incident. Prepares the
+        frame with the person boxed (uploaded to the backend with the
+        incident) and saves the seconds before it as a clip on this computer."""
         if self._frame is None:
             return
-        path = os.path.join(self.evidence_dir, relative_path)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
         image = self._frame.copy()
         box = self._boxes.get(track_id)
         if box is not None:
@@ -295,6 +316,8 @@ class CameraLink:
             cv2.rectangle(image, (x1, y1), (x2, y2), (0, 0, 255), 3)
             cv2.putText(image, f"{self.camera_name} ID {track_id}: possible {event.behavior_type}",
                         (x1, max(y1 - 10, 20)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-        cv2.imwrite(path, image)
+        self._images[relative_path] = encode_jpeg(image)
         if self.save_clips and self._clip_buffer is not None:
-            self._clip_buffer.save_to(os.path.splitext(path)[0] + ".mp4")
+            clip_path = os.path.join(self.evidence_dir, os.path.splitext(relative_path)[0] + ".mp4")
+            os.makedirs(os.path.dirname(clip_path), exist_ok=True)
+            self._clip_buffer.save_to(clip_path)

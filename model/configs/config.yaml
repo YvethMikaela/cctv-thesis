@@ -1,9 +1,11 @@
 # Two cameras, each processed independently (own tracker, own track IDs).
 # source: a webcam number (0, 1, ...), an RTSP URL, or a video file path.
 # The name is how the camera appears in the backend and the mobile app.
+# "env:CCTV_URL" reads the RTSP URL from the CCTV_URL environment variable,
+# so the CCTV username and password are never saved in this file.
 cameras:
   - name: Camera A
-    source: 0
+    source: env:CCTV_URL
   - name: Camera B
     source: 1
 
@@ -22,11 +24,11 @@ baseline:
 # Live incidents come from the backend's rules: ../backend/behavior_rules.py
 temporal:
   window_frames: 20      # look at the last 20 frames of a student
-  vote_ratio: 0.9        # alert if 80% of them show the same behavior
+  vote_ratio: 0.8        # alert if 80% of them show the same behavior
   cooldown_frames: 90    # then wait this long before alerting the same student again
 
 evidence:
-  dir: ../evidence       # repo-level evidence/ folder; incident evidence_path is relative to it
+  dir: evidence          # clips (5 s before each alert) stay here; the image is uploaded to the backend
   save_clips: true
   clip_seconds: 5        # saved clip = the 5 seconds BEFORE the alert
   clip_fps: 15

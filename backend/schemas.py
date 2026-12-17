@@ -17,10 +17,11 @@ from timeutil import to_utc
 BehaviorType = Literal["repeated_head_turning", "sustained_lateral_leaning"]
 ReviewStatus = Literal["Pending", "Reviewed", "Dismissed"]
 CameraState = Literal["online", "offline"]
-PoseLabel = Literal[
-    "head_left", "head_right", "head_behind", "head_forward_peek",
-    "arm_extended", "lean", "normal",
+# Same label names as Loren's head and body classifiers (model/src).
+HeadLabel = Literal[
+    "head_left", "head_right", "head_behind", "head_forward_peek", "normal",
 ]
+BodyLabel = Literal["arm_extended", "lean", "normal"]
 
 
 # SQLite returns naive datetimes. In API responses always send aware UTC
@@ -66,26 +67,25 @@ class CameraOut(BaseModel):
 
 # ---------- Tracking ingestion ----------
 
-class BBox(BaseModel):
-    x1: float = Field(ge=0)
-    y1: float = Field(ge=0)
-    x2: float = Field(ge=0)
-    y2: float = Field(ge=0)
+def check_box(v: list[float]) -> list[float]:
+    """box = [x1, y1, x2, y2] in pixels, the same as Loren's pipeline."""
+    x1, y1, x2, y2 = v
+    if min(v) < 0 or x2 <= x1 or y2 <= y1:
+        raise ValueError("box must be [x1, y1, x2, y2] with x2 > x1 and y2 > y1")
+    return v
 
-    @model_validator(mode="after")
-    def check_order(self):
-        if self.x2 <= self.x1 or self.y2 <= self.y1:
-            raise ValueError("bbox must satisfy x2 > x1 and y2 > y1")
-        return self
+
+Box = Annotated[list[float], Field(min_length=4, max_length=4), AfterValidator(check_box)]
 
 
 class TrackObservation(BaseModel):
     track_id: int = Field(ge=0)  # temporary, unique per camera only
-    bbox: BBox
-    person_confidence: float = Field(ge=0, le=1)  # YOLO person score only
-    # Per-frame pose output from the AI pipeline. All optional: None means
+    box: Box
+    person_confidence: float | None = Field(default=None, ge=0, le=1)  # YOLO person score only
+    # Per-frame output of Loren's two classifiers. All optional: None means
     # "not reliable / not available" and must never be treated as suspicious.
-    pose_label: PoseLabel | None = None
+    head: HeadLabel | None = None
+    body: BodyLabel | None = None
     head_yaw: float | None = Field(default=None, ge=-180, le=180)  # degrees
     torso_tilt: float | None = Field(default=None, ge=-90, le=90)  # degrees
 
@@ -95,7 +95,7 @@ class DetectionBatch(BaseModel):
 
     session_id: int = Field(gt=0)
     camera_id: int = Field(gt=0)
-    frame_ts: datetime
+    timestamp: datetime
     tracks: list[TrackObservation] = Field(max_length=200)
 
     @model_validator(mode="after")
@@ -126,7 +126,7 @@ class CameraCount(BaseModel):
 
 # ---------- Incidents ----------
 
-def _check_evidence_path(v: str | None) -> str | None:
+def check_evidence_path(v: str | None) -> str | None:
     if v is None:
         return v
     v = v.strip().replace("\\", "/")
@@ -147,7 +147,7 @@ class IncidentCreate(Strict):
     end_ts: datetime | None = None
     evidence_path: str | None = Field(default=None, max_length=500)
 
-    _evidence = field_validator("evidence_path")(_check_evidence_path)
+    _evidence = field_validator("evidence_path")(check_evidence_path)
 
     @model_validator(mode="after")
     def check_times(self):
@@ -178,3 +178,18 @@ class IncidentOut(BaseModel):
     review_status: ReviewStatus
     reviewed_at: UTCDatetime | None
     evidence_path: str | None
+    evidence_available: bool  # GET /incidents/{id}/evidence works when True
+
+
+# ---------- Auth ----------
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int  # seconds
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    username: str

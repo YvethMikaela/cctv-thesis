@@ -51,7 +51,7 @@ class Pipeline:
     def process(self, frame, timestamp):
         """Return (events, detections) for one frame."""
         events, detections = [], []
-        self.clip_buffer.add(frame)
+        self.clip_buffer.add(frame, timestamp)
 
         # 1. Pose model: all students in one pass
         t0 = time.perf_counter()

@@ -1,4 +1,5 @@
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -61,10 +62,11 @@ class Track(Base):
     track_id = Column(Integer, nullable=False)  # temporary, per camera
     first_seen = Column(DateTime(timezone=True), nullable=False)
     last_seen = Column(DateTime(timezone=True), nullable=False)
-    last_bbox = Column(JSON, nullable=True)
+    last_box = Column(JSON, nullable=True)
     # YOLO person-detection confidence ONLY. Not a cheating probability.
     last_person_confidence = Column(Float, nullable=True)
-    last_pose_label = Column(String, nullable=True)
+    last_head = Column(String, nullable=True)
+    last_body = Column(String, nullable=True)
     last_head_yaw = Column(Float, nullable=True)
     last_torso_tilt = Column(Float, nullable=True)
 
@@ -102,3 +104,22 @@ class Incident(Base):
     @property
     def camera_name(self) -> str:
         return self.camera.camera_name
+
+    @property
+    def evidence_available(self) -> bool:
+        """True only if the image file really exists in protected storage."""
+        from evidence import resolve_evidence_path  # lazy: avoids import cycle
+        path = resolve_evidence_path(self.evidence_path)
+        return bool(path and path.is_file())
+
+
+class User(Base):
+    """Professor account. Created by an administrator with create_user.py."""
+
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True)
+    username = Column(String, nullable=False, unique=True, index=True)
+    password_hash = Column(String, nullable=False)  # salted scrypt, never plain
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=to_utc, nullable=False)

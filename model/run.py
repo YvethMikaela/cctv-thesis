@@ -4,17 +4,22 @@ Run the live pipeline on all cameras in the config and send results to the backe
 Start the backend first (from the backend/ folder):
     uvicorn main:app --host 0.0.0.0 --port 8000
 
+Set the pipeline key (the same value as the backend's PIPELINE_API_KEY, found
+in backend/app_secrets.json) and, for the CCTV, the camera URL:
+    PowerShell:  $env:PIPELINE_API_KEY = "..."
+                 $env:CCTV_URL = "rtsp://192.168.1.10:554/..."
+
 Then, from this folder:
     python run.py --show
-    python run.py --show --session-name "Quiz 1"     # start a session if none is running
     python run.py --source "Camera A=clips/a.mp4" --source "Camera B=clips/b.mp4" --show
     python run.py --no-send --show                    # AI only, no backend
 
-Nothing is recorded until a monitoring session is running (normally started
-from the mobile app). Each camera runs in its own thread with its own pose
+Nothing is recorded until a monitoring session is running. The professor
+starts it in the mobile app. Each camera runs in its own thread with its own pose
 model and tracker; track IDs are per camera and are never merged.
 """
 import argparse
+import os
 import threading
 import time
 
@@ -30,8 +35,6 @@ parser.add_argument("--source", action="append", default=[], metavar="NAME=SOURC
                     help='override one camera source, e.g. --source "Camera A=clips/a.mp4"')
 parser.add_argument("--show", action="store_true", help="show a preview window per camera")
 parser.add_argument("--no-send", action="store_true", help="do not send anything to the backend")
-parser.add_argument("--session-name", default=None,
-                    help="start a monitoring session with this name if none is running")
 args = parser.parse_args()
 
 config = load_config(args.config)
@@ -42,11 +45,22 @@ for override in args.source:
     if not matches:
         parser.error(f'no camera named "{name}" in {args.config}')
     matches[0]["source"] = source
+for camera in cameras:
+    # "env:CCTV_URL" in the config = read the source from that environment
+    # variable, so the CCTV password is never written in a file.
+    source = camera["source"]
+    if isinstance(source, str) and source.startswith("env:"):
+        camera["source"] = os.environ.get(source[4:], "")
+        if not camera["source"]:
+            parser.error(f'{camera["name"]}: set the {source[4:]} environment variable first')
 
 client = None
 if not args.no_send:
     from src.backend_link import BackendClient, CameraLink
-    client = BackendClient(config["backend"]["url"], session_name=args.session_name)
+    api_key = os.environ.get("PIPELINE_API_KEY")
+    if not api_key:
+        parser.error("set PIPELINE_API_KEY first (see the top of run.py), or use --no-send")
+    client = BackendClient(config["backend"]["url"], api_key=api_key)
     client.refresh_session()
     client.start()
 
