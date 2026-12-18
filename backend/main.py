@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 from contextlib import asynccontextmanager
@@ -58,6 +59,7 @@ from security import (
     verify_password,
 )
 from timeutil import to_utc
+from camera_watchdog import run_watchdog
 
 
 @asynccontextmanager
@@ -66,7 +68,9 @@ async def lifespan(app: FastAPI):
     upgrade_sqlite_schema(engine)
     with SessionLocal() as db:
         purge_expired_evidence(db)  # apply the retention policy on startup
+    watchdog = asyncio.create_task(run_watchdog(SessionLocal))
     yield
+    watchdog.cancel()
 
 
 app = FastAPI(title="ComProctor Backend", lifespan=lifespan)

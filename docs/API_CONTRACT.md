@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.3)
+# ComProctor — API Contract (Draft v0.4)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -101,6 +101,8 @@ Server settings (environment variables on the processing PC):
 | `COMPROCTOR_TOKEN_TTL` | token lifetime, seconds | `28800` (8 h) |
 | `COMPROCTOR_EVIDENCE_DIR` | protected image folder | `./evidence_store` |
 | `COMPROCTOR_EVIDENCE_RETENTION_DAYS` | days to keep images after a session ends | `30` |
+| `COMPROCTOR_CAMERA_TIMEOUT_SECONDS` | camera watchdog: silence before a camera is marked `offline` (`0` = off) | `15` |
+| `COMPROCTOR_WATCHDOG_INTERVAL` | seconds between watchdog checks | `5` |
 
 ### `POST /auth/login` ✅
 
@@ -158,6 +160,16 @@ pipeline should then call `GET /cameras` and reuse the existing `id`.
 Send this when a capture worker loses its feed, and `online` when it
 reconnects. `last_seen` is updated on every change. Any `POST /detections` for
 a camera also marks it `online`.
+
+### Camera watchdog ✅
+
+While a session is running, the backend marks a camera `offline` by itself
+if it has heard nothing from it (no detections, no status update) for 15 s,
+and pushes `camera.status` to the app. This covers a crashed pipeline or a
+lost feed that was never reported. `last_seen` keeps the time the camera was
+last heard from, so the app can show "offline since …". The camera goes back
+`online` with its next detections. The 15 s count from the session start at
+the earliest, so cameras are not flagged while the pipeline is starting.
 
 ---
 
@@ -232,6 +244,9 @@ session must be `running` (`409` otherwise).
 ```
 
 Recommended rate: about 1–2 batches per second per camera (not every frame).
+**Send a batch even when nobody is detected** (`"tracks": []`): it is the
+camera's heartbeat. A camera with no batch for 15 s is marked `offline` by
+the watchdog (section 4).
 
 ---
 
@@ -417,7 +432,7 @@ its models.
 | `ping` | right after connecting, then every 15 s with no other traffic |
 | `incident.created` | the pipeline creates an incident (always `Pending`) |
 | `incident.updated` | the incident's end time moves later, its evidence image is uploaded (`has_evidence` becomes `true`), or a professor reviews it |
-| `camera.status` | a camera is registered, or its status really changes (`offline` → `online` on the first detections, or the pipeline reports it `offline`) |
+| `camera.status` | a camera is registered, or its status really changes (`offline` → `online` on the first detections, the pipeline reports it `offline`, or the watchdog marks it `offline` after 15 s of silence) |
 | `session.status` | a session is started or stopped |
 
 Nothing is sent for rejected requests (e.g. a duplicate incident) or for
@@ -476,6 +491,5 @@ server. Field mapping:
 3. Evidence retention period (default is 30 days for now), and who besides the professor may view images.
 4. Whether short evidence clips are needed or a single image is enough.
 5. Token lifetime (proposed: 8 hours, about one exam day).
-6. Camera watchdog: whether the backend should mark a camera `offline` by
-   itself when no detections arrive for N seconds (today only the pipeline
-   reports `offline`).
+6. Camera watchdog timeout: 15 s for now; adjust after the two-camera
+   benchmark shows the real frame rate.
