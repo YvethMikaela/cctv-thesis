@@ -1,4 +1,4 @@
-# ComProctor — ERD / Database Schema (Draft v0.2)
+# ComProctor — ERD / Database Schema (Draft v0.3)
 
 Database: **SQLite** (single processing PC), accessed with SQLAlchemy.
 Evidence **images are files**, not database rows. The database stores only the
@@ -44,6 +44,7 @@ erDiagram
         string camera_name UK
         string status "online | offline"
         datetime last_seen
+        datetime last_heartbeat
     }
 
     TRACKS {
@@ -74,6 +75,7 @@ erDiagram
         string evidence_path "relative path in protected storage"
         bool evidence_uploaded
         datetime evidence_deleted_at "retention purge"
+        string external_id UK "pipeline event_id"
     }
 ```
 
@@ -108,7 +110,8 @@ No exam timer and no seat fields: a session is only started and stopped.
 | id | INTEGER PK | |
 | camera_name | TEXT UNIQUE NOT NULL | "Camera A", "Camera B" |
 | status | TEXT NOT NULL | `online` / `offline` |
-| last_seen | DATETIME | last status change or detection batch |
+| last_seen | DATETIME | last time anything arrived from this camera (status, detections or an alert) |
+| last_heartbeat | DATETIME | last detections or status report; alerts do not count. The watchdog only watches cameras that have one |
 
 ### `tracks` ✅ — temporary per-camera tracker IDs
 | Column | Type | Notes |
@@ -135,7 +138,7 @@ matching**. Per-camera counts are computed from this table.
 | session_id | INTEGER FK → monitoring_sessions.id | |
 | camera_id | INTEGER FK → camera_status.id | |
 | track_id | INTEGER | logical link to `tracks` through (session_id, camera_id, track_id) |
-| behavior_type | TEXT NOT NULL | `repeated_head_turning` / `sustained_lateral_leaning` |
+| behavior_type | TEXT NOT NULL | `repeated_head_turning` / `sustained_lateral_leaning`, or the pipeline's alert label from `POST /events` (`head_left`, `lean`, …) |
 | start_ts / end_ts | DATETIME | event start and end; `end_ts` grows while the behavior continues |
 | review_status | TEXT NOT NULL | CHECK in (`Pending`, `Reviewed`, `Dismissed`), default `Pending` |
 | reviewed_at | DATETIME | set when the professor reviews |
@@ -143,6 +146,7 @@ matching**. Per-camera counts are computed from this table.
 | evidence_path | TEXT | relative path, e.g. `session7/camera1/track4_repeated_head_turning_1796457670.jpg` |
 | evidence_uploaded | BOOLEAN NOT NULL | `true` once the image file is actually stored |
 | evidence_deleted_at | DATETIME | set when the image is removed under the retention policy |
+| external_id | TEXT UNIQUE | `event_id` from the AI pipeline; stops a repeated post from making a second incident |
 
 No confidence or "cheating score" column, on purpose: an incident means a
 temporal rule was met and the professor must review it.

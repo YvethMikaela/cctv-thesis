@@ -10,9 +10,13 @@ The pipeline keeps a camera "alive" by sending /detections regularly, even
 with an empty tracks list when nobody is in view. When detections arrive
 again, the camera goes back online on its own (see ingest_detections).
 
-The clock starts at the later of the camera's last_seen and the session's
-start, so a camera is never flagged in the first seconds of a session before
-the pipeline has had time to begin.
+The clock starts at the later of the camera's last heartbeat and the
+session's start, so a camera is never flagged in the first seconds of a
+session before the pipeline has had time to begin.
+
+Only cameras that have sent at least one heartbeat are watched. A camera
+known only from alerts (POST /events) has no regular signal, so silence there
+means nothing and its status is left as it is.
 
 Settings (environment variables):
 
@@ -68,12 +72,14 @@ def mark_stale_cameras(
     started = to_utc(session.started_at) if session.started_at else now
     changed = []
     for camera in (
-        db.query(CameraStatus).filter(CameraStatus.status == "online").all()
-    ):
-        heard_from = max(
-            to_utc(camera.last_seen) if camera.last_seen else started,
-            started,
+        db.query(CameraStatus)
+        .filter(
+            CameraStatus.status == "online",
+            CameraStatus.last_heartbeat.is_not(None),
         )
+        .all()
+    ):
+        heard_from = max(to_utc(camera.last_heartbeat), started)
         if now - heard_from > limit:
             camera.status = "offline"
             # last_seen keeps the time we last heard from it (not now), so

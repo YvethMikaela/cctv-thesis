@@ -17,6 +17,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import Base, SessionLocal, engine, get_db, upgrade_sqlite_schema
@@ -30,6 +31,12 @@ from evidence import (
     save_evidence,
 )
 from models import CameraStatus, Incident, MonitoringSession, Track, User
+from pipeline_events import (
+    EventAck,
+    PipelineEvent,
+    event_time_utc,
+    read_pipeline_image,
+)
 from realtime import manager, ping_interval, ping_message, publish, publish_async
 from schemas import (
     CameraCount,
@@ -160,6 +167,7 @@ def register_camera(
         camera_name=request.camera_name,
         status=request.status,
         last_seen=to_utc() if request.status == "online" else None,
+        last_heartbeat=to_utc() if request.status == "online" else None,
     )
     db.add(camera)
     db.commit()
@@ -179,6 +187,7 @@ def update_camera_status(
     changed = camera.status != request.status
     camera.status = request.status
     camera.last_seen = to_utc()  # also records when it went offline
+    camera.last_heartbeat = camera.last_seen
     db.commit()
     db.refresh(camera)
     if changed:
@@ -314,6 +323,7 @@ def ingest_detections(
     came_online = camera.status != "online"
     camera.status = "online"
     camera.last_seen = to_utc()
+    camera.last_heartbeat = camera.last_seen
 
     db.commit()
     if came_online:
@@ -558,6 +568,134 @@ def review_incident(
     db.refresh(incident)
     publish("incident.updated", IncidentOut.model_validate(incident))
     return incident
+
+
+# ---------- alerts in the AI pipeline's own format ----------
+
+@app.post("/events", response_model=EventAck)
+def receive_pipeline_event(
+    event: PipelineEvent,
+    db: Session = Depends(get_db),
+    _=Depends(require_pipeline),
+):
+    """Alert from model/src/pipeline.py, in the format it already sends.
+
+    See pipeline_events.py for how each field is translated. A repeat of the
+    same behavior by the same student within the cooldown extends the open
+    incident instead of making a new one.
+    """
+    duplicate = (
+        db.query(Incident).filter(Incident.external_id == event.event_id).first()
+    )
+    if duplicate is not None:
+        return EventAck(action="duplicate", incident_id=duplicate.id,
+                        session_id=duplicate.session_id,
+                        camera_id=duplicate.camera_id,
+                        has_evidence=duplicate.has_evidence)
+
+    session = (
+        db.query(MonitoringSession)
+        .filter(MonitoringSession.status == "running")
+        .first()
+    )
+    if session is None:
+        raise HTTPException(
+            409, "No monitoring session is running. Start one in the app.")
+
+    ts = event_time_utc(event.timestamp)
+    now = to_utc()
+
+    camera = (
+        db.query(CameraStatus)
+        .filter(CameraStatus.camera_name == event.camera_id)
+        .first()
+    )
+    new_camera = camera is None
+    if new_camera:
+        # First alert from this camera: register it. It has sent no
+        # heartbeat, so the watchdog leaves it alone.
+        camera = CameraStatus(camera_name=event.camera_id, status="online",
+                              last_seen=now)
+        db.add(camera)
+        db.flush()
+    else:
+        camera.last_seen = now
+
+    track = (
+        db.query(Track)
+        .filter(Track.session_id == session.id,
+                Track.camera_id == camera.id,
+                Track.track_id == event.track_id)
+        .first()
+    )
+    if track is None:
+        db.add(Track(session_id=session.id, camera_id=camera.id,
+                     track_id=event.track_id, first_seen=ts, last_seen=ts))
+    elif ts > to_utc(track.last_seen):
+        track.last_seen = ts
+
+    # Same student, same behavior, still within the cooldown: one incident
+    last = (
+        db.query(Incident)
+        .filter(Incident.session_id == session.id,
+                Incident.camera_id == camera.id,
+                Incident.track_id == event.track_id,
+                Incident.behavior_type == event.behavior)
+        .order_by(Incident.start_ts.desc(), Incident.id.desc())
+        .first()
+    )
+    cooldown = timedelta(seconds=INCIDENT_COOLDOWN_SECONDS)
+    if last is not None and ts <= to_utc(last.end_ts or last.start_ts) + cooldown:
+        incident, action = last, "extended"
+        if incident.end_ts is None or ts > to_utc(incident.end_ts):
+            incident.end_ts = ts
+    else:
+        incident = Incident(
+            session_id=session.id, camera_id=camera.id,
+            track_id=event.track_id, behavior_type=event.behavior,
+            start_ts=ts, end_ts=ts, review_status="Pending",
+            external_id=event.event_id,
+        )
+        db.add(incident)
+        action = "created"
+
+    if not incident.has_evidence and incident.evidence_deleted_at is None:
+        image = read_pipeline_image(event.evidence_path)
+        if image is not None:
+            path = make_evidence_path(session.id, camera.id, event.track_id,
+                                      event.behavior, ts.timestamp())
+            try:
+                save_evidence(path, image)
+                incident.evidence_path = path
+                incident.evidence_uploaded = True
+            except (OSError, ValueError):
+                pass  # the incident is still saved; only the image is missing
+
+    try:
+        db.commit()
+    except IntegrityError:
+        # The same event_id arrived twice at the same moment
+        db.rollback()
+        incident = (
+            db.query(Incident)
+            .filter(Incident.external_id == event.event_id).one()
+        )
+        return EventAck(action="duplicate", incident_id=incident.id,
+                        session_id=incident.session_id,
+                        camera_id=incident.camera_id,
+                        has_evidence=incident.has_evidence)
+    db.refresh(incident)
+
+    if new_camera:
+        db.refresh(camera)
+        publish("camera.status", CameraOut.model_validate(camera))
+    publish(
+        "incident.created" if action == "created" else "incident.updated",
+        IncidentOut.model_validate(incident),
+    )
+    return EventAck(action=action, incident_id=incident.id,
+                    session_id=session.id, camera_id=camera.id,
+                    has_evidence=incident.has_evidence)
 
 
 # ---------- evidence (protected storage) ----------

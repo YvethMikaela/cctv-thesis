@@ -5,6 +5,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
@@ -49,6 +50,10 @@ class CameraStatus(Base):
     camera_name = Column(String, nullable=False, unique=True)
     status = Column(String, default="offline", nullable=False)
     last_seen = Column(DateTime(timezone=True), nullable=True)
+    # Last regular signal from the pipeline (detections or a status report).
+    # Alerts from POST /events do not count. The watchdog only watches
+    # cameras that have sent at least one heartbeat.
+    last_heartbeat = Column(DateTime(timezone=True), nullable=True)
 
 
 class Track(Base):
@@ -93,6 +98,7 @@ class Incident(Base):
             "review_status IN ('Pending', 'Reviewed', 'Dismissed')",
             name="ck_incident_review_status",
         ),
+        Index("ix_incidents_external_id", "external_id", unique=True),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -118,6 +124,9 @@ class Incident(Base):
     evidence_uploaded = Column(Boolean, default=False, nullable=False)
     # Set when the image file is removed under the retention policy
     evidence_deleted_at = Column(DateTime(timezone=True), nullable=True)
+    # event_id sent by the AI pipeline (POST /events), so a repeated post of
+    # the same event never makes a second incident
+    external_id = Column(String, nullable=True)
 
     camera = relationship("CameraStatus", lazy="joined")
 

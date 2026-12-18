@@ -14,6 +14,7 @@ def set_times(client, *, last_seen_ago=None, started_ago=None):
         if last_seen_ago is not None:
             for cam in db.query(CameraStatus):
                 cam.last_seen = to_utc() - timedelta(seconds=last_seen_ago)
+                cam.last_heartbeat = cam.last_seen
         if started_ago is not None:
             for s in db.query(MonitoringSession):
                 s.started_at = to_utc() - timedelta(seconds=started_ago)
@@ -107,3 +108,17 @@ def test_settings_from_environment(monkeypatch):
     monkeypatch.setenv("COMPROCTOR_WATCHDOG_INTERVAL", "2")
     assert camera_watchdog.camera_timeout() == 30
     assert camera_watchdog.check_interval() == 2
+
+
+def test_camera_without_heartbeat_is_not_watched(setup):
+    """A camera known only from alerts (POST /events) has no regular signal."""
+    c = setup["client"]
+    with c.db_factory() as db:
+        cam = db.get(CameraStatus, setup["a"])
+        cam.status = "online"
+        cam.last_seen = to_utc() - timedelta(seconds=600)
+        cam.last_heartbeat = None
+        db.commit()
+    set_times(c, started_ago=900)
+    assert run_check(c) == []
+    assert statuses(c)["Camera A"] == "online"

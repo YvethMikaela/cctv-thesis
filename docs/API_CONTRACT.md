@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.4)
+# ComProctor — API Contract (Draft v0.5)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -52,7 +52,7 @@ Status legend: ✅ implemented in `backend/main.py` (covered by tests) ·
 
 | Field | Allowed values |
 |---|---|
-| `behavior_type` | `repeated_head_turning`, `sustained_lateral_leaning` |
+| `behavior_type` | via `POST /incidents`: `repeated_head_turning`, `sustained_lateral_leaning`. Via `POST /events` (current AI pipeline): `head_left`, `head_right`, `head_behind`, `head_forward_peek`, `lean`, `arm_extended` |
 | `review_status` | `Pending`, `Reviewed`, `Dismissed` |
 | camera `status` | `online`, `offline` |
 | session `status` | `running`, `stopped` |
@@ -71,6 +71,7 @@ Status legend: ✅ implemented in `backend/main.py` (covered by tests) ·
 | Detections (per-frame tracks) | ✅ | – |
 | Counts | – | ✅ |
 | Incidents: create, extend | ✅ | – |
+| Alerts in the pipeline's own format (`POST /events`) | ✅ | – |
 | Incidents: list, detail, review, export | – | ✅ |
 | Evidence: upload | ✅ | – |
 | Evidence: view, purge | – | ✅ |
@@ -164,12 +165,15 @@ a camera also marks it `online`.
 ### Camera watchdog ✅
 
 While a session is running, the backend marks a camera `offline` by itself
-if it has heard nothing from it (no detections, no status update) for 15 s,
+if it has had no heartbeat from it (no detections, no status update) for 15 s,
 and pushes `camera.status` to the app. This covers a crashed pipeline or a
 lost feed that was never reported. `last_seen` keeps the time the camera was
 last heard from, so the app can show "offline since …". The camera goes back
 `online` with its next detections. The 15 s count from the session start at
 the earliest, so cameras are not flagged while the pipeline is starting.
+Alerts sent to `POST /events` are **not** a heartbeat. A camera that has only
+ever sent alerts is not watched, because silence there just means nobody
+misbehaved; its status stays as it is.
 
 ---
 
@@ -464,23 +468,74 @@ App behavior (Flutter side):
 
 ---
 
-## 12. Integration note for the AI pipeline (`model/`)
+## 12. Alerts in the AI pipeline's own format — `POST /events` ✅
 
-`model/src/api.py` is a separate prototype server (`POST /events`,
-`PATCH /events/{id}/status`) and still has `seat_id`. With this contract the
-pipeline should post to the backend in `backend/` and stop running its own
-server. Field mapping:
+The pipeline in `model/` (`src/pipeline.py`, `src/events.py`) already posts one
+JSON object per alert to `config["api"]["url"]`
+(`http://localhost:8000/events`). The backend accepts that payload as it is,
+so the pipeline does not have to change its format.
 
-| `model/` event field | Backend |
+```json
+// request (exactly what Pipeline._make_event builds)
+{
+  "event_id": "3f1c2a9e-...",
+  "timestamp": "2026-12-18T14:03:07",
+  "video_time_s": 12.5,
+  "camera_id": "CAM01",
+  "track_id": 3,
+  "seat_id": null,
+  "category": "head",
+  "behavior": "head_left",
+  "confidence": 0.873,
+  "evidence_path": "evidence\\20261218_140307_123456_id3_head_left.jpg",
+  "clip_path": "evidence\\20261218_140307_123456_id3_head_left.mp4"
+}
+
+// 200 response
+{ "ok": true, "action": "created", "incident_id": 12,
+  "session_id": 7, "camera_id": 1, "has_evidence": true }
+```
+
+How each field is used:
+
+| Pipeline field | Backend |
 |---|---|
-| `camera_id` (text, e.g. "cam1") | register once with `POST /cameras`, then use the returned integer `id` |
-| `track_id` | `track_id` (the track must have been sent in `/detections` first) |
-| `behavior` (`head_left`, `lean`, …) | per-frame → `pose_label` in `/detections`. Incidents use only `repeated_head_turning` or `sustained_lateral_leaning` |
-| `timestamp` | `start_ts` |
-| `evidence_path` / `clip_path` | upload with `POST /incidents/{id}/evidence` |
-| `confidence` | not sent with incidents. The person score goes in `/detections` as `person_confidence` |
-| `seat_id` | **remove** (out of scope) |
-| `status` | always starts as `Pending` on the backend; only the professor changes it |
+| `camera_id` (`"CAM01"`) | camera **name**; registered automatically on its first alert |
+| (no session field) | the running monitoring session. None running → `409` |
+| `track_id` | per-camera track in that session (created if new) |
+| `behavior` | the incident's `behavior_type`, kept as the pipeline's label |
+| `timestamp` | no timezone = this PC's local time (pipeline and backend run on the same PC), stored as UTC |
+| `evidence_path` | the JPEG is **copied** into protected storage. Only the file name is used, looked up in `model/evidence/` (`COMPROCTOR_PIPELINE_EVIDENCE_DIR`), so no other file can be read |
+| `event_id` | stored; posting the same event again returns `action: "duplicate"` and makes no second incident |
+| `category`, `video_time_s` | accepted, not stored |
+| `seat_id` | accepted, **ignored** (no seat mapping, per the adviser) |
+| `confidence` | accepted, **ignored** (must not look like a probability of cheating) |
+| `clip_path` | accepted, not used (evidence is a single JPEG) |
+
+Rules:
+
+- Needs the pipeline key in `X-API-Key` (`401` without it). This is the one
+  change the pipeline needs: add the header in `src/events.py`.
+- Same camera, same student (`track_id`), same `behavior` within 30 s of the
+  open incident → that incident is **extended** (`action: "extended"`)
+  instead of creating a new one.
+- `behavior: "normal"` or an unknown label → `422`.
+- The app gets `incident.created` / `incident.updated` (and `camera.status`
+  for a new camera) over the WebSocket, as with `POST /incidents`.
+
+Limits of this route compared with `/detections` + `/incidents`:
+
+- The backend only learns about a student when they trigger an alert, so
+  per-camera counts include only alerted students.
+- Alerts are not a heartbeat, so the camera watchdog does not watch these
+  cameras (section 4).
+- `behavior` is a single-label alert from the pipeline's majority vote
+  (e.g. `head_left` for most of 20 frames). It is not yet the adviser's
+  "repeated head turning" (several turns within a time window) or
+  "sustained lateral leaning" definitions; those rules exist in
+  `backend/behavior_rules.py` and can be added later.
+- `arm_extended` and `head_forward_peek` are outside the two behaviors in the
+  approved scope; confirm with the adviser before reporting them.
 
 ---
 
@@ -493,3 +548,6 @@ server. Field mapping:
 5. Token lifetime (proposed: 8 hours, about one exam day).
 6. Camera watchdog timeout: 15 s for now; adjust after the two-camera
    benchmark shows the real frame rate.
+7. Which alert labels count as incidents (`arm_extended`,
+   `head_forward_peek`?), and whether alerts should go through the temporal
+   rules in `backend/behavior_rules.py` before becoming incidents.

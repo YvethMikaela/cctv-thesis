@@ -39,11 +39,22 @@ def get_db():
 # never alters existing ones, so an old comproctor.db gets them added here.
 _ADDED_COLUMNS = {
     "monitoring_sessions": {"started_by": "INTEGER REFERENCES users(id)"},
+    "camera_status": {"last_heartbeat": "DATETIME"},
     "incidents": {
         "reviewed_by": "INTEGER REFERENCES users(id)",
         "evidence_uploaded": "BOOLEAN NOT NULL DEFAULT 0",
         "evidence_deleted_at": "DATETIME",
+        "external_id": "TEXT",
     },
+}
+
+# SQLite cannot add a UNIQUE column with ALTER TABLE, so the uniqueness is a
+# separate index.
+_ADDED_INDEXES = {
+    "incidents": [
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_incidents_external_id "
+        "ON incidents (external_id)",
+    ],
 }
 
 
@@ -64,3 +75,7 @@ def upgrade_sqlite_schema(bind=None) -> None:
                     conn.exec_driver_sql(
                         f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"
                     )
+        for table, statements in _ADDED_INDEXES.items():
+            if conn.exec_driver_sql(f"PRAGMA table_info({table})").first():
+                for ddl in statements:
+                    conn.exec_driver_sql(ddl)
