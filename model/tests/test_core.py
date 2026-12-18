@@ -218,6 +218,25 @@ assert event["behavior"] == "head_left" and event["category"] == "head" and even
 assert event["seat_id"] and os.path.exists(event["evidence_path"]) and os.path.exists(event["clip_path"])
 print("pipeline OK ->", event["seat_id"], event["behavior"])
 
+# ---------- backend client: detections -> POST /detections tracks ----------
+from src.backend_client import jpeg_bytes, to_track, utc_timestamp
+
+_, detections = pipeline.process(bright, 4.0)
+assert all(d["seat_id"] for d in detections)          # seat for every student, not only alerted ones
+track = to_track(detections[0], bright.shape)
+assert track["bbox"] == {"x1": 80.0, "y1": 100.0, "x2": 220.0, "y2": 340.0}
+assert track["head_label"] in ("head_left", "normal") and track["seat_id"] == detections[0]["seat_id"]
+calibrating = to_track({"track_id": 5, "box": [-5, 10, 50, 900], "head": "calibrating",
+                        "body": "calibrating"}, bright.shape)
+assert calibrating["head_label"] is None and calibrating["body_label"] is None
+assert calibrating["bbox"]["x1"] == 0 and calibrating["bbox"]["y2"] == 400   # clipped to the frame
+typo = to_track({"track_id": 6, "box": [1, 1, 5, 5], "head": "head_righ", "body": "lean"})
+assert typo["head_label"] is None and typo["body_label"] == "lean"
+assert to_track({"track_id": 7, "box": [50, 50, 50, 80], "head": "normal", "body": "normal"}) is None
+assert utc_timestamp().endswith("Z") and len(utc_timestamp()) == 24
+assert jpeg_bytes(np.zeros((1080, 1920, 3), np.uint8))[:2] == b"\xff\xd8"
+print("backend client OK")
+
 # a full room: 36 students in one frame
 def fake_detect_36(model, frame, track=True):
     people = []
