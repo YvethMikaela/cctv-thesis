@@ -33,3 +33,34 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+# Columns added after the first release. create_all() makes new tables but
+# never alters existing ones, so an old comproctor.db gets them added here.
+_ADDED_COLUMNS = {
+    "monitoring_sessions": {"started_by": "INTEGER REFERENCES users(id)"},
+    "incidents": {
+        "reviewed_by": "INTEGER REFERENCES users(id)",
+        "evidence_uploaded": "BOOLEAN NOT NULL DEFAULT 0",
+        "evidence_deleted_at": "DATETIME",
+    },
+}
+
+
+def upgrade_sqlite_schema(bind=None) -> None:
+    bind = bind or engine
+    if bind.dialect.name != "sqlite":
+        return
+    with bind.begin() as conn:
+        for table, columns in _ADDED_COLUMNS.items():
+            existing = {
+                row[1]
+                for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")
+            }
+            if not existing:
+                continue  # table not created yet; create_all handles it
+            for name, ddl in columns.items():
+                if name not in existing:
+                    conn.exec_driver_sql(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"
+                    )

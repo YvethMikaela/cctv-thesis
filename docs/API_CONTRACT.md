@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.1)
+# ComProctor — API Contract (Draft v0.2)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -39,11 +39,14 @@ Status legend: ✅ implemented in `backend/main.py` (covered by tests) ·
 | Code | Meaning |
 |---|---|
 | 200 / 201 | OK / Created |
-| 401 | 🟡 Missing or invalid token |
-| 403 | 🟡 Token valid but wrong role (e.g. app trying to post detections) |
+| 401 | Missing, invalid or expired token / wrong pipeline key |
+| 403 | Valid credentials but wrong role (e.g. app trying to post detections, pipeline trying to review) |
 | 404 | Session, camera, track or incident not found |
-| 409 | Conflict: a session is already running, the session is not running, a camera name is taken, or a duplicate incident falls within the cooldown |
+| 409 | Conflict: a session is already running, the session is not running, a camera name is taken, a duplicate incident falls within the cooldown, or evidence was already purged |
+| 413 | Evidence image larger than 2 MB |
+| 415 | Evidence is not a JPEG |
 | 422 | Request body failed validation |
+| 503 | Server has no pipeline key configured (`COMPROCTOR_PIPELINE_KEY`) |
 
 ### Fixed value lists
 
@@ -61,29 +64,45 @@ Status legend: ✅ implemented in `backend/main.py` (covered by tests) ·
 
 | Endpoint group | AI pipeline | Flutter app |
 |---|:-:|:-:|
-| Auth | service key 🟡 | login 🟡 |
+| Auth | service key ✅ | login ✅ |
 | Cameras: register, status update | ✅ | read only |
 | Sessions: start, stop | – | ✅ |
+| Sessions: list, active | ✅ | ✅ |
 | Detections (per-frame tracks) | ✅ | – |
 | Counts | – | ✅ |
 | Incidents: create, extend | ✅ | – |
 | Incidents: list, detail, review, export | – | ✅ |
-| Evidence: upload | 🟡 | – |
-| Evidence: view | – | 🟡 |
+| Evidence: upload | ✅ | – |
+| Evidence: view, purge | – | ✅ |
 | WebSocket alerts | – | 🟡 |
 
 ---
 
-## 3. Authentication 🟡
+## 3. Authentication ✅
 
 Two kinds of callers:
 
 1. **Professor (Flutter app):** logs in with username and password and gets a
-   bearer token.
+   bearer token (JWT, HS256, valid 8 hours by default).
 2. **AI pipeline (same PC):** sends a fixed service key in the header
    `X-API-Key`. It never logs in as a professor.
 
-### `POST /auth/login` 🟡
+Every endpoint except `GET /` and `POST /auth/login` needs one of the two.
+There is no sign-up endpoint: professor accounts are made on the processing
+PC with `python create_user.py <username> "<Full Name>"`. Passwords are stored
+as PBKDF2-SHA256 hashes, never in plain text.
+
+Server settings (environment variables on the processing PC):
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `COMPROCTOR_SECRET_KEY` | signs login tokens | random per start (all logins end on restart) |
+| `COMPROCTOR_PIPELINE_KEY` | the pipeline's `X-API-Key` | none: pipeline endpoints answer `503` |
+| `COMPROCTOR_TOKEN_TTL` | token lifetime, seconds | `28800` (8 h) |
+| `COMPROCTOR_EVIDENCE_DIR` | protected image folder | `./evidence_store` |
+| `COMPROCTOR_EVIDENCE_RETENTION_DAYS` | days to keep images after a session ends | `30` |
+
+### `POST /auth/login` ✅
 
 ```json
 // request
@@ -98,10 +117,11 @@ Two kinds of callers:
 }
 ```
 
-`401` for a wrong username or password. Every app request afterwards sends
-`Authorization: Bearer <access_token>`.
+`401` with the same message for a wrong username or a wrong password. Every
+app request afterwards sends `Authorization: Bearer <access_token>`. When any
+request returns `401`, the app should go back to the login screen.
 
-### `GET /auth/me` 🟡
+### `GET /auth/me` ✅
 
 Returns the `user` object above. The app uses it to check whether a saved
 token is still valid when it opens.
@@ -153,7 +173,7 @@ Only one session can be `running` at a time.
 
 // 201 response
 { "id": 7, "session_name": "IT 3A – Midterm Exam", "status": "running",
-  "started_at": "2026-12-06T08:00:00Z", "ended_at": null }
+  "started_at": "2026-12-06T08:00:00Z", "ended_at": null, "started_by": 1 }
 ```
 
 `409` if a session is already running.
@@ -167,7 +187,7 @@ is not running.
 
 List of session objects, oldest first.
 
-### `GET /sessions/active` 🟡
+### `GET /sessions/active` ✅
 
 Returns the running session or `404`. The pipeline polls this to know which
 `session_id` to send detections to, and whether to stop sending.
@@ -255,12 +275,16 @@ Recommended rate: about 1–2 batches per second per camera (not every frame).
   "end_ts": "2026-12-06T08:01:19Z",
   "review_status": "Pending",
   "reviewed_at": null,
-  "evidence_path": "session7/camera1/track4_repeated_head_turning_1796457670.jpg"
+  "reviewed_by": null,
+  "evidence_path": "session7/camera1/track4_repeated_head_turning_1796457670.jpg",
+  "has_evidence": true,
+  "evidence_deleted_at": null
 }
 ```
 
 `evidence_path` is a path **relative to protected evidence storage**. The app
-must not build a URL from it; it uses the evidence endpoint in section 9.
+must not build a URL from it. If `has_evidence` is `true`, it loads the image
+from `GET /incidents/{id}/evidence` (section 9).
 
 ### `POST /incidents` ✅ (pipeline)
 
@@ -314,8 +338,8 @@ A single incident object, or `404`.
 { "review_status": "Dismissed" }
 ```
 
-Only `Reviewed` or `Dismissed` are accepted. `reviewed_at` is set to now.
-🟡 With auth in place, `reviewed_by` (user ID) will also be recorded.
+Only `Reviewed` or `Dismissed` are accepted. `reviewed_at` is set to now and
+`reviewed_by` to the logged-in professor's user ID.
 
 ### `GET /incidents/export` ✅ (app)
 
@@ -326,27 +350,39 @@ Review Status, Reviewed At, Evidence Path.
 
 ---
 
-## 9. Evidence images 🟡
+## 9. Evidence images ✅
 
 Images are stored as files on the processing PC, outside any public folder.
 The database stores only the relative path.
 
-### `POST /incidents/{incident_id}/evidence` 🟡 (pipeline)
+### `POST /incidents/{incident_id}/evidence` ✅ (pipeline)
 
 `multipart/form-data` with field `file` (JPEG, max 2 MB). The backend saves it
 as `evidence/session<s>/camera<c>/track<t>_<behavior>_<unix_start>.jpg` (same naming as `make_evidence_path` in `backend/event_manager.py`), records it, and returns
-the incident object.
+the incident object with `has_evidence: true`. If the incident was created
+with an `evidence_path`, that path is reused. The file is checked to be a
+real JPEG (`415` otherwise) and at most 2 MB (`413`). Uploading again replaces
+the image. `409` if the evidence was already purged.
 
-### `GET /incidents/{incident_id}/evidence` 🟡 (app)
+### `GET /incidents/{incident_id}/evidence` ✅ (app)
 
-Requires a professor token. Returns `image/jpeg`. `404` if there is no image
-or it has been deleted under the retention policy.
+Requires a professor token (the pipeline key gets `403`). Returns
+`image/jpeg` with `Cache-Control: no-store`. `404` if there is no image or it
+has been deleted under the retention policy. There is no public `/evidence`
+folder.
 
-### Retention 🟡
+### Retention ✅
 
-Evidence is kept for a fixed number of days after the session ends (value to
-be set with the adviser), then the file is deleted and `evidence_deleted_at`
-is set. The incident record itself is kept for the report.
+Images are kept for `COMPROCTOR_EVIDENCE_RETENTION_DAYS` (default 30, final
+value to be set with the adviser) after the session ends. Then the file is
+deleted and `evidence_deleted_at` is set; the incident record itself is kept
+for the report. The purge runs every time the server starts, and on demand:
+
+### `POST /evidence/purge` ✅ (app)
+
+```json
+{ "deleted": 3, "retention_days": 30 }
+```
 
 ---
 
@@ -410,6 +446,6 @@ server. Field mapping:
 
 1. Final `behavior_type` names (must match the pipeline exactly).
 2. How often the pipeline sends `/detections` (proposed: 1–2 per second per camera).
-3. Evidence retention period, and who besides the professor may view images.
+3. Evidence retention period (default is 30 days for now), and who besides the professor may view images.
 4. Whether short evidence clips are needed or a single image is enough.
 5. Token lifetime (proposed: 8 hours, about one exam day).

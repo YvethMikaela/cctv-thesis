@@ -4,13 +4,21 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
-from database import Base, engine, get_db
-from event_manager import DEFAULT_COOLDOWN_SECONDS
-from models import CameraStatus, Incident, MonitoringSession, Track
+from database import Base, SessionLocal, engine, get_db, upgrade_sqlite_schema
+from event_manager import DEFAULT_COOLDOWN_SECONDS, make_evidence_path
+from evidence import (
+    MAX_EVIDENCE_BYTES,
+    is_jpeg,
+    purge_expired_evidence,
+    resolve_inside_root,
+    retention_days,
+    save_evidence,
+)
+from models import CameraStatus, Incident, MonitoringSession, Track, User
 from schemas import (
     CameraCount,
     CameraCreate,
@@ -22,8 +30,20 @@ from schemas import (
     IncidentExtend,
     IncidentOut,
     IncidentReviewUpdate,
+    LoginRequest,
+    PurgeResult,
     SessionCreate,
     SessionOut,
+    TokenOut,
+    UserOut,
+)
+from security import (
+    create_access_token,
+    require_any,
+    require_pipeline,
+    require_professor,
+    token_ttl,
+    verify_password,
 )
 from timeutil import to_utc
 
@@ -31,6 +51,9 @@ from timeutil import to_utc
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    upgrade_sqlite_schema(engine)
+    with SessionLocal() as db:
+        purge_expired_evidence(db)  # apply the retention policy on startup
     yield
 
 
@@ -70,15 +93,45 @@ def home():
     return {"message": "ComProctor API is running"}
 
 
+# ---------- auth ----------
+
+@app.post("/auth/login", response_model=TokenOut)
+def login(request: LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.username == request.username).first()
+    # Same message for unknown user and wrong password
+    if (
+        user is None
+        or not user.is_active
+        or not verify_password(request.password, user.password_hash)
+    ):
+        raise HTTPException(401, "Incorrect username or password.")
+    return TokenOut(
+        access_token=create_access_token(user),
+        expires_in=token_ttl(),
+        user=UserOut.model_validate(user),
+    )
+
+
+@app.get("/auth/me", response_model=UserOut)
+def me(user: User = Depends(require_professor)):
+    return user
+
+
 # ---------- cameras ----------
 
 @app.get("/cameras", response_model=list[CameraOut])
-def list_cameras(db: Session = Depends(get_db)):
+def list_cameras(
+    db: Session = Depends(get_db), _=Depends(require_any),
+):
     return db.query(CameraStatus).order_by(CameraStatus.id).all()
 
 
 @app.post("/cameras", response_model=CameraOut, status_code=201)
-def register_camera(request: CameraCreate, db: Session = Depends(get_db)):
+def register_camera(
+    request: CameraCreate,
+    db: Session = Depends(get_db),
+    _=Depends(require_pipeline),
+):
     exists = (
         db.query(CameraStatus)
         .filter(CameraStatus.camera_name == request.camera_name)
@@ -103,6 +156,7 @@ def update_camera_status(
     camera_id: int,
     request: CameraStatusUpdate,
     db: Session = Depends(get_db),
+    _=Depends(require_pipeline),
 ):
     camera = get_camera_or_404(db, camera_id)
     camera.status = request.status
@@ -115,12 +169,30 @@ def update_camera_status(
 # ---------- monitoring sessions ----------
 
 @app.get("/sessions", response_model=list[SessionOut])
-def list_sessions(db: Session = Depends(get_db)):
+def list_sessions(db: Session = Depends(get_db), _=Depends(require_any)):
     return db.query(MonitoringSession).order_by(MonitoringSession.id).all()
 
 
+@app.get("/sessions/active", response_model=SessionOut)
+def active_session(db: Session = Depends(get_db), _=Depends(require_any)):
+    """The running session. The pipeline polls this to know where to send
+    detections and when to stop."""
+    session = (
+        db.query(MonitoringSession)
+        .filter(MonitoringSession.status == "running")
+        .first()
+    )
+    if session is None:
+        raise HTTPException(404, "No monitoring session is running.")
+    return session
+
+
 @app.post("/sessions/start", response_model=SessionOut, status_code=201)
-def start_session(request: SessionCreate, db: Session = Depends(get_db)):
+def start_session(
+    request: SessionCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_professor),
+):
     active = (
         db.query(MonitoringSession)
         .filter(MonitoringSession.status == "running")
@@ -133,6 +205,7 @@ def start_session(request: SessionCreate, db: Session = Depends(get_db)):
         session_name=request.session_name,
         status="running",
         started_at=to_utc(),
+        started_by=user.id,
     )
     db.add(session)
     db.commit()
@@ -141,7 +214,11 @@ def start_session(request: SessionCreate, db: Session = Depends(get_db)):
 
 
 @app.post("/sessions/{session_id}/stop", response_model=SessionOut)
-def stop_session(session_id: int, db: Session = Depends(get_db)):
+def stop_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_professor),
+):
     session = get_session_or_404(db, session_id)
     if session.status != "running":
         raise HTTPException(409, "This session is not running.")
@@ -156,7 +233,11 @@ def stop_session(session_id: int, db: Session = Depends(get_db)):
 # ---------- tracking ingestion (Week 5) ----------
 
 @app.post("/detections", response_model=DetectionAck, status_code=201)
-def ingest_detections(batch: DetectionBatch, db: Session = Depends(get_db)):
+def ingest_detections(
+    batch: DetectionBatch,
+    db: Session = Depends(get_db),
+    _=Depends(require_pipeline),
+):
     get_running_session(db, batch.session_id)
     camera = get_camera_or_404(db, batch.camera_id)
 
@@ -241,6 +322,7 @@ def camera_counts(
     camera_id: int,
     window_seconds: int = Query(COUNT_NOTE_WINDOW_DEFAULT, ge=1, le=3600),
     db: Session = Depends(get_db),
+    _=Depends(require_professor),
 ):
     get_session_or_404(db, session_id)
     camera = get_camera_or_404(db, camera_id)
@@ -252,6 +334,7 @@ def all_camera_counts(
     session_id: int,
     window_seconds: int = Query(COUNT_NOTE_WINDOW_DEFAULT, ge=1, le=3600),
     db: Session = Depends(get_db),
+    _=Depends(require_professor),
 ):
     """One entry per camera. Deliberately never summed."""
     get_session_or_404(db, session_id)
@@ -273,7 +356,11 @@ def _filtered_incidents(db, session_id, review_status, camera_id):
 
 
 @app.post("/incidents", response_model=IncidentOut, status_code=201)
-def create_incident(request: IncidentCreate, db: Session = Depends(get_db)):
+def create_incident(
+    request: IncidentCreate,
+    db: Session = Depends(get_db),
+    _=Depends(require_pipeline),
+):
     get_running_session(db, request.session_id)
     get_camera_or_404(db, request.camera_id)
 
@@ -342,6 +429,7 @@ def list_incidents(
     review_status: Literal["Pending", "Reviewed", "Dismissed"] | None = None,
     camera_id: int | None = None,
     db: Session = Depends(get_db),
+    _=Depends(require_professor),
 ):
     return _filtered_incidents(db, session_id, review_status, camera_id).all()
 
@@ -353,6 +441,7 @@ def export_incidents(
     review_status: Literal["Pending", "Reviewed", "Dismissed"] | None = None,
     camera_id: int | None = None,
     db: Session = Depends(get_db),
+    _=Depends(require_professor),
 ):
     incidents = _filtered_incidents(
         db, session_id, review_status, camera_id
@@ -388,7 +477,11 @@ def export_incidents(
 
 
 @app.get("/incidents/{incident_id}", response_model=IncidentOut)
-def get_incident(incident_id: int, db: Session = Depends(get_db)):
+def get_incident(
+    incident_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_professor),
+):
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise HTTPException(404, "Incident not found.")
@@ -400,6 +493,7 @@ def extend_incident(
     incident_id: int,
     request: IncidentExtend,
     db: Session = Depends(get_db),
+    _=Depends(require_pipeline),
 ):
     """Move end_ts later while the same behavior continues (never earlier)."""
     incident = db.get(Incident, incident_id)
@@ -421,6 +515,7 @@ def review_incident(
     incident_id: int,
     request: IncidentReviewUpdate,
     db: Session = Depends(get_db),
+    user: User = Depends(require_professor),
 ):
     incident = db.get(Incident, incident_id)
     if incident is None:
@@ -428,6 +523,89 @@ def review_incident(
 
     incident.review_status = request.review_status
     incident.reviewed_at = to_utc()
+    incident.reviewed_by = user.id
     db.commit()
     db.refresh(incident)
     return incident
+
+
+# ---------- evidence (protected storage) ----------
+
+def get_incident_or_404(db: Session, incident_id: int) -> Incident:
+    incident = db.get(Incident, incident_id)
+    if incident is None:
+        raise HTTPException(404, "Incident not found.")
+    return incident
+
+
+@app.post("/incidents/{incident_id}/evidence", response_model=IncidentOut)
+async def upload_evidence(
+    incident_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    _=Depends(require_pipeline),
+):
+    incident = get_incident_or_404(db, incident_id)
+    if incident.evidence_deleted_at is not None:
+        raise HTTPException(409, "Evidence for this incident was already purged.")
+
+    data = await file.read(MAX_EVIDENCE_BYTES + 1)
+    if len(data) > MAX_EVIDENCE_BYTES:
+        raise HTTPException(413, "Evidence image is larger than 2 MB.")
+    if not is_jpeg(data):
+        raise HTTPException(415, "Evidence must be a JPEG image.")
+
+    # The backend owns the file name; reuse the path the pipeline was given
+    # by the Event Manager, or make one now.
+    path = incident.evidence_path or make_evidence_path(
+        incident.session_id, incident.camera_id,
+        incident.track_id if incident.track_id is not None else 0,
+        incident.behavior_type, to_utc(incident.start_ts).timestamp(),
+    )
+    try:
+        save_evidence(path, data)
+    except ValueError:
+        raise HTTPException(422, "Invalid evidence path.")
+
+    incident.evidence_path = path
+    incident.evidence_uploaded = True
+    db.commit()
+    db.refresh(incident)
+    return incident
+
+
+@app.get(
+    "/incidents/{incident_id}/evidence",
+    response_class=FileResponse,
+    responses={200: {"content": {"image/jpeg": {}}}},
+)
+def get_evidence(
+    incident_id: int,
+    db: Session = Depends(get_db),
+    _=Depends(require_professor),
+):
+    incident = get_incident_or_404(db, incident_id)
+    if not incident.has_evidence:
+        raise HTTPException(404, "No evidence image for this incident.")
+    try:
+        full = resolve_inside_root(incident.evidence_path)
+    except ValueError:
+        raise HTTPException(404, "No evidence image for this incident.")
+    if not full.is_file():
+        raise HTTPException(404, "Evidence file is missing.")
+    return FileResponse(
+        full,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/evidence/purge", response_model=PurgeResult)
+def purge_evidence(
+    db: Session = Depends(get_db),
+    _=Depends(require_professor),
+):
+    """Apply the retention policy now (it also runs on every startup)."""
+    days = retention_days()
+    return PurgeResult(deleted=purge_expired_evidence(db, days),
+                       retention_days=days)

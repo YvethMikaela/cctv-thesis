@@ -32,6 +32,28 @@ class Strict(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
 
+# ---------- Auth ----------
+
+class LoginRequest(Strict):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    username: str
+    full_name: str | None
+    role: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserOut
+
+
 # ---------- Sessions / cameras ----------
 
 class SessionCreate(Strict):
@@ -45,6 +67,7 @@ class SessionOut(BaseModel):
     status: str
     started_at: UTCDatetime | None
     ended_at: UTCDatetime | None
+    started_by: int | None = None
 
 
 class CameraCreate(Strict):
@@ -177,4 +200,14 @@ class IncidentOut(BaseModel):
     end_ts: UTCDatetime | None
     review_status: ReviewStatus
     reviewed_at: UTCDatetime | None
+    reviewed_by: int | None = None
     evidence_path: str | None
+    # True only if the image is stored and not yet purged. The app fetches it
+    # from GET /incidents/{id}/evidence, never from evidence_path directly.
+    has_evidence: bool = False
+    evidence_deleted_at: UTCDatetime | None = None
+
+
+class PurgeResult(BaseModel):
+    deleted: int
+    retention_days: int

@@ -1,10 +1,13 @@
-# ComProctor — ERD / Database Schema (Draft v0.1)
+# ComProctor — ERD / Database Schema (Draft v0.2)
 
 Database: **SQLite** (single processing PC), accessed with SQLAlchemy.
 Evidence **images are files**, not database rows. The database stores only the
 relative path to each file.
 
-Status legend: ✅ table/column exists in `backend/models.py` · 🟡 planned
+Status legend: ✅ table/column exists in `backend/models.py`
+
+An existing `comproctor.db` from before v0.2 is upgraded automatically on
+server start (the new columns are added; no data is lost).
 
 ## Diagram
 
@@ -18,11 +21,12 @@ erDiagram
     TRACKS ||--o{ INCIDENTS : "flagged as"
 
     USERS {
-        int id PK "planned"
+        int id PK
         string username UK
         string password_hash
         string full_name
         string role "professor"
+        bool is_active
         datetime created_at
     }
 
@@ -32,7 +36,7 @@ erDiagram
         string status "running | stopped"
         datetime started_at
         datetime ended_at
-        int started_by FK "planned -> users.id"
+        int started_by FK "users.id"
     }
 
     CAMERA_STATUS {
@@ -66,22 +70,24 @@ erDiagram
         datetime end_ts
         string review_status "Pending | Reviewed | Dismissed"
         datetime reviewed_at
-        int reviewed_by FK "planned -> users.id"
+        int reviewed_by FK "users.id"
         string evidence_path "relative path in protected storage"
-        datetime evidence_deleted_at "planned, retention"
+        bool evidence_uploaded
+        datetime evidence_deleted_at "retention purge"
     }
 ```
 
 ## Tables
 
-### `users` 🟡 — professor accounts
+### `users` ✅ — professor accounts
 | Column | Type | Notes |
 |---|---|---|
 | id | INTEGER PK | |
 | username | TEXT UNIQUE NOT NULL | |
-| password_hash | TEXT NOT NULL | bcrypt hash, never the plain password |
+| password_hash | TEXT NOT NULL | PBKDF2-SHA256 with random salt, never the plain password |
 | full_name | TEXT | |
 | role | TEXT NOT NULL | `professor` (only role for now) |
+| is_active | BOOLEAN NOT NULL | `false` blocks login and existing tokens |
 | created_at | DATETIME | UTC |
 
 ### `monitoring_sessions` ✅
@@ -92,7 +98,7 @@ erDiagram
 | status | TEXT NOT NULL | `running` / `stopped`; only one `running` at a time (enforced in the API) |
 | started_at | DATETIME | UTC |
 | ended_at | DATETIME | UTC, null while running |
-| started_by 🟡 | INTEGER FK → users.id | who pressed Start |
+| started_by | INTEGER FK → users.id | who pressed Start |
 
 No exam timer and no seat fields: a session is only started and stopped.
 
@@ -133,9 +139,10 @@ matching**. Per-camera counts are computed from this table.
 | start_ts / end_ts | DATETIME | event start and end; `end_ts` grows while the behavior continues |
 | review_status | TEXT NOT NULL | CHECK in (`Pending`, `Reviewed`, `Dismissed`), default `Pending` |
 | reviewed_at | DATETIME | set when the professor reviews |
-| reviewed_by 🟡 | INTEGER FK → users.id | which professor reviewed |
+| reviewed_by | INTEGER FK → users.id | which professor reviewed |
 | evidence_path | TEXT | relative path, e.g. `session7/camera1/track4_repeated_head_turning_1796457670.jpg` |
-| evidence_deleted_at 🟡 | DATETIME | set when the image is removed under the retention policy |
+| evidence_uploaded | BOOLEAN NOT NULL | `true` once the image file is actually stored |
+| evidence_deleted_at | DATETIME | set when the image is removed under the retention policy |
 
 No confidence or "cheating score" column, on purpose: an incident means a
 temporal rule was met and the professor must review it.
@@ -151,4 +158,5 @@ temporal rule was met and the professor must review it.
 | Possible risk behavior, professor decides | `review_status` defaults to `Pending`; only the app can set `Reviewed`/`Dismissed` |
 | No seat mapping or timer | No seat or timer columns anywhere |
 | Duplicate alerts / event start-end | One row per continuous event: `start_ts`/`end_ts`, a 30 s cooldown check before inserting |
-| Retention and deletion | `evidence_deleted_at` 🟡 records when an image was purged |
+| Retention and deletion | `evidence_deleted_at` records when an image was purged; the incident row is kept |
+| Limited access to images | Only a logged-in professor can fetch an image; `reviewed_by` records who reviewed |

@@ -5,11 +5,17 @@ Week 6 rules and the Week 7 Event Manager, and talks to /incidents:
   - first rule hit            -> POST /incidents        (new incident)
   - more hits within cooldown -> PUT  /incidents/{id}/extend
   - hit after the cooldown    -> POST /incidents        (new incident)
+  - after each new incident   -> POST /incidents/{id}/evidence (fake JPEG)
 
-Usage (server must be running):
+Usage (server must be running, with the same COMPROCTOR_PIPELINE_KEY):
     python simulate_pipeline.py
     python simulate_pipeline.py http://127.0.0.1:8000
+
+Auth: pipeline calls send COMPROCTOR_PIPELINE_KEY as X-API-Key. If no session
+is running, start one in the app, or set COMPROCTOR_SIM_USER and
+COMPROCTOR_SIM_PASSWORD so this script logs in as that professor to start one.
 """
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -34,7 +40,15 @@ SCRIPT = (
     + [("normal", 40)] + TURNS
 )
 
-client = httpx.Client(base_url=BASE, timeout=10)
+PIPELINE_KEY = os.getenv("COMPROCTOR_PIPELINE_KEY")
+if not PIPELINE_KEY:
+    sys.exit("Set COMPROCTOR_PIPELINE_KEY (same value as the server).")
+
+client = httpx.Client(base_url=BASE, timeout=10,
+                      headers={"X-API-Key": PIPELINE_KEY})
+
+# Stand-in for a real evidence frame (just enough to pass the JPEG check)
+FAKE_JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
 
 
 def get_or_create_camera(name: str) -> int:
@@ -46,11 +60,24 @@ def get_or_create_camera(name: str) -> int:
 
 
 def get_or_start_session() -> int:
-    r = client.post("/sessions/start", json={"session_name": "Simulation"})
-    if r.status_code == 201:
+    r = client.get("/sessions/active")
+    if r.status_code == 200:
         return r.json()["id"]
-    sessions = client.get("/sessions").json()
-    return next(s["id"] for s in sessions if s["status"] == "running")
+
+    user = os.getenv("COMPROCTOR_SIM_USER")
+    password = os.getenv("COMPROCTOR_SIM_PASSWORD")
+    if not (user and password):
+        sys.exit("No session is running. Start one in the app, or set "
+                 "COMPROCTOR_SIM_USER and COMPROCTOR_SIM_PASSWORD.")
+    login = httpx.post(f"{BASE}/auth/login",
+                       json={"username": user, "password": password})
+    login.raise_for_status()
+    token = login.json()["access_token"]
+    r = httpx.post(f"{BASE}/sessions/start",
+                   json={"session_name": "Simulation"},
+                   headers={"Authorization": f"Bearer {token}"})
+    r.raise_for_status()
+    return r.json()["id"]
 
 
 def iso(t: float) -> str:
@@ -100,6 +127,11 @@ def main():
                             session_id, camera_id, TRACK_ID,
                             d.behavior_type, r.json()["id"],
                         )
+                        client.post(
+                            f"/incidents/{r.json()['id']}/evidence",
+                            files={"file": ("evidence.jpg", FAKE_JPEG,
+                                            "image/jpeg")},
+                        ).raise_for_status()
                     print(f"CREATE  {d.behavior_type} -> {r.status_code}",
                           r.json().get("id", r.json()))
                 elif d.action == "extend":
@@ -110,10 +142,8 @@ def main():
                     print(f"IGNORE  {d.reason}")
             t += 1 / FPS
 
-    print("\nIncidents:")
-    for i in client.get("/incidents", params={"session_id": session_id}).json():
-        print(f"  #{i['id']} {i['behavior_type']} {i['start_ts']} -> "
-              f"{i['end_ts']} [{i['review_status']}]")
+    print("\nDone. Open the app (or /docs with a professor token) to see "
+          f"the incidents of session {session_id}.")
 
 
 if __name__ == "__main__":
