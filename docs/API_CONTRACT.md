@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.6)
+# ComProctor — API Contract (Draft v0.7)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -73,6 +73,7 @@ Status legend: ✅ implemented in `backend/main.py` (covered by tests) ·
 | Detections (per-frame tracks) | ✅ | – |
 | Counts | – | ✅ |
 | Incidents: create, extend | ✅ | – |
+| Behavior-rule thresholds (`GET /rules`) | ✅ | ✅ |
 | Alerts in the pipeline's own format (`POST /events`) | ✅ | – |
 | Incidents: list, detail, review, export | – | ✅ |
 | Evidence: upload | ✅ | – |
@@ -106,6 +107,11 @@ Server settings (environment variables on the processing PC):
 | `COMPROCTOR_EVIDENCE_RETENTION_DAYS` | days to keep images after a session ends | `30` |
 | `COMPROCTOR_CAMERA_TIMEOUT_SECONDS` | camera watchdog: silence before a camera is marked `offline` (`0` = off) | `15` |
 | `COMPROCTOR_WATCHDOG_INTERVAL` | seconds between watchdog checks | `5` |
+| `COMPROCTOR_RULE_MIN_TURN_SECONDS` | how long one head turn must last | `1.0` |
+| `COMPROCTOR_RULE_TURN_REPETITIONS` | turns needed for repeated head turning | `3` |
+| `COMPROCTOR_RULE_TURN_WINDOW_SECONDS` | ...within this many seconds | `60` |
+| `COMPROCTOR_RULE_MIN_LEAN_SECONDS` | continuous lean needed | `5.0` |
+| `COMPROCTOR_RULE_GAP_TOLERANCE_SECONDS` | longest missing stretch that does not break a turn or lean | `0.5` |
 
 ### `POST /auth/login` ✅
 
@@ -231,7 +237,8 @@ session must be `running` (`409` otherwise).
       "person_confidence": 0.91,
       "pose_label": "head_left",
       "head_yaw": -38.5,
-      "torso_tilt": 4.0
+      "torso_tilt": 4.0,
+      "seat_id": "R3-C4"
     }
   ]
 }
@@ -243,16 +250,64 @@ session must be `running` (`409` otherwise).
 | `bbox` | pixels, `x2 > x1`, `y2 > y1` |
 | `person_confidence` | 0 to 1, YOLO person score only |
 | `pose_label`, `head_yaw`, `torso_tilt` | optional; `null` means "not reliable", never "suspicious". Yaw −180…180°, tilt −90…90° |
+| `seat_id` | optional; seat from this camera's seat map (`R3-C4`) |
 
 ```json
 // 201 response
-{ "received": 1, "new_tracks": 1 }
+{ "received": 1, "new_tracks": 0,
+  "incidents": [
+    { "incident_id": 12, "track_id": 4,
+      "behavior_type": "repeated_head_turning", "action": "created" }
+  ] }
 ```
 
-Recommended rate: about 1–2 batches per second per camera (not every frame).
+`incidents` lists what the behavior rules (section 6a) created or extended
+from this batch; it is usually empty. For each `"created"` one, the pipeline
+uploads the current frame with `POST /incidents/{id}/evidence`.
+
+**Rate: about 5 batches per second per camera** (every frame is not needed).
+The rules measure time between labels: with the default 0.5 s gap tolerance,
+batches more than 0.5 s apart break every head turn, so 1–2 per second is not
+enough. If the pipeline cannot keep up, raise
+`COMPROCTOR_RULE_GAP_TOLERANCE_SECONDS` instead.
+
 **Send a batch even when nobody is detected** (`"tracks": []`): it is the
 camera's heartbeat. A camera with no batch for 15 s is marked `offline` by
 the watchdog (section 4).
+
+---
+
+## 6a. Behavior rules (run by the server) ✅
+
+The server feeds every `pose_label` to the temporal rules in
+`backend/behavior_rules.py`, one rolling state per session, camera and
+student (`track_id`). The same `track_id` on two cameras is never combined.
+A rule hit becomes an incident (`Pending`), or extends the open one if the
+same student repeats the same behavior within the 30 s cooldown.
+
+| Behavior (`behavior_type`) | Rule (defaults) |
+|---|---|
+| `repeated_head_turning` | a **turn** is `head_left`, `head_right` or `head_behind` held for **≥ 1 s**; **3 turns within 60 s** make an incident. Quick glances (< 1 s) and one long turn do not |
+| `sustained_lateral_leaning` | `lean` held continuously for **≥ 5 s** |
+
+- Short gaps (≤ 0.5 s of missing or other labels) do not break a turn or lean.
+- `null` labels are "no reliable data" and never count as suspicious.
+- A batch older than one already received for that student is skipped.
+- Stopping the session clears the rule state.
+- All numbers are first drafts, to be calibrated with labeled test videos and
+  normal-movement controls (Weeks 13–14). They can be changed with the
+  `COMPROCTOR_RULE_*` settings (section 3) without editing code.
+
+### `GET /rules` ✅ (pipeline or app)
+
+The thresholds in use right now:
+
+```json
+{ "turn_labels": ["head_behind", "head_left", "head_right"],
+  "min_turn_seconds": 1.0, "turn_repetitions": 3, "turn_window_seconds": 60.0,
+  "lean_label": "lean", "min_lean_seconds": 5.0,
+  "gap_tolerance_seconds": 0.5, "incident_cooldown_seconds": 30.0 }
+```
 
 ---
 
@@ -463,12 +518,14 @@ App behavior (Flutter side):
 ## 11. Sequence: from camera to professor review
 
 1. App: `POST /sessions/start` → gets `session_id`.
-2. Pipeline: `GET /sessions/active` → starts sending
-   `POST /detections` per camera.
-3. Pipeline's behavior rules and event manager decide that a temporal rule is
-   met → `POST /incidents` (then `POST /incidents/{id}/evidence`).
-4. Backend saves it as `Pending` → WebSocket `incident.created` to the app.
-5. Behavior continues → pipeline `PUT /incidents/{id}/extend`.
+2. Pipeline: `GET /sessions/active` → sends `POST /detections` about 5 times
+   per second per camera, with each student's `pose_label` (and `seat_id`).
+3. Server's behavior rules (section 6a) decide that a temporal rule is met →
+   incident saved as `Pending` → WebSocket `incident.created` to the app. The
+   `/detections` reply names the incident.
+4. Pipeline uploads the frame: `POST /incidents/{id}/evidence` → WebSocket
+   `incident.updated` (`has_evidence: true`).
+5. Behavior continues → the server extends the same incident.
 6. Professor opens it: `GET /incidents/{id}` and `GET /incidents/{id}/evidence`
    → `PUT /incidents/{id}/review` with `Reviewed` or `Dismissed`.
 7. App: `POST /sessions/{id}/stop` → `GET /incidents/export`.
@@ -539,8 +596,9 @@ Limits of this route compared with `/detections` + `/incidents`:
 - `behavior` is a single-label alert from the pipeline's majority vote
   (e.g. `head_left` for most of 20 frames). It is not yet the adviser's
   "repeated head turning" (several turns within a time window) or
-  "sustained lateral leaning" definitions; those rules exist in
-  `backend/behavior_rules.py` and can be added later.
+  "sustained lateral leaning" definitions. Those rules run on
+  `POST /detections` (section 6a), so sending `/detections` gives the
+  adviser's measurable behaviors.
 - `arm_extended` and `head_forward_peek` are outside the two behaviors in the
   approved scope; confirm with the adviser before reporting them.
 
@@ -556,5 +614,9 @@ Limits of this route compared with `/detections` + `/incidents`:
 6. Camera watchdog timeout: 15 s for now; adjust after the two-camera
    benchmark shows the real frame rate.
 7. Which alert labels count as incidents (`arm_extended`,
-   `head_forward_peek`?), and whether alerts should go through the temporal
-   rules in `backend/behavior_rules.py` before becoming incidents.
+   `head_forward_peek`?). With `/detections`, only the two rule-based
+   behaviors in section 6a become incidents; decide whether `POST /events`
+   alerts are still needed once the pipeline sends `/detections`.
+8. What head angle each label means (`head_left` = at least how many
+   degrees?), using `model/calibration_angles.csv`, so the turn rule can be
+   stated in degrees for the adviser.

@@ -1,4 +1,4 @@
-# ComProctor — ERD / Database Schema (Draft v0.4)
+# ComProctor — ERD / Database Schema (Draft v0.5)
 
 Database: **SQLite** (single processing PC), accessed with SQLAlchemy.
 Evidence **images are files**, not database rows. The database stores only the
@@ -59,6 +59,7 @@ erDiagram
         string last_pose_label
         float last_head_yaw
         float last_torso_tilt
+        string last_seat_id
     }
 
     INCIDENTS {
@@ -127,6 +128,7 @@ No exam timer: a session is only started and stopped.
 | last_pose_label | TEXT | latest per-frame label, may be null |
 | last_head_yaw | REAL | degrees, may be null |
 | last_torso_tilt | REAL | degrees, may be null |
+| last_seat_id | TEXT | latest seat from this camera's seat map, may be null |
 
 Constraint: `UNIQUE (session_id, camera_id, track_id)`. The same `track_id`
 on two cameras is two separate rows: there is **no cross-camera identity

@@ -89,6 +89,7 @@ class Track(Base):
     last_pose_label = Column(String, nullable=True)
     last_head_yaw = Column(Float, nullable=True)
     last_torso_tilt = Column(Float, nullable=True)
+    last_seat_id = Column(String, nullable=True)
 
 
 class Incident(Base):

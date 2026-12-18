@@ -31,6 +31,7 @@ from evidence import (
     save_evidence,
 )
 from models import CameraStatus, Incident, MonitoringSession, Track, User
+from rule_engine import engine as rule_engine, record_rule_event
 from pipeline_events import (
     EventAck,
     PipelineEvent,
@@ -51,6 +52,8 @@ from schemas import (
     IncidentReviewUpdate,
     LoginRequest,
     PurgeResult,
+    RuleIncident,
+    RulesOut,
     SessionCreate,
     SessionOut,
     TokenOut,
@@ -257,6 +260,7 @@ def stop_session(
     session.ended_at = to_utc()
     db.commit()
     db.refresh(session)
+    rule_engine.forget_session(session.id)
     publish("session.status", SessionOut.model_validate(session))
     return session
 
@@ -305,6 +309,7 @@ def ingest_detections(
                     last_pose_label=obs.pose_label,
                     last_head_yaw=obs.head_yaw,
                     last_torso_tilt=obs.torso_tilt,
+                    last_seat_id=obs.seat_id,
                 )
             )
             new_tracks += 1
@@ -317,6 +322,7 @@ def ingest_detections(
                 track.last_pose_label = obs.pose_label
                 track.last_head_yaw = obs.head_yaw
                 track.last_torso_tilt = obs.torso_tilt
+                track.last_seat_id = obs.seat_id
             if frame_ts < to_utc(track.first_seen):
                 track.first_seen = frame_ts
 
@@ -325,11 +331,53 @@ def ingest_detections(
     camera.last_seen = to_utc()
     camera.last_heartbeat = camera.last_seen
 
+    # Behavior rules: feed each student's label; rule hits become incidents
+    rule_results = []  # (incident, action)
+    frame_epoch = frame_ts.timestamp()
+    for obs in batch.tracks:
+        for hit in rule_engine.observe(batch.session_id, batch.camera_id,
+                                       obs.track_id, frame_epoch,
+                                       obs.pose_label):
+            incident, action = record_rule_event(
+                db, batch.session_id, batch.camera_id, obs.track_id,
+                obs.seat_id, hit, INCIDENT_COOLDOWN_SECONDS,
+            )
+            rule_results.append((incident, action))
+
     db.commit()
     if came_online:
         db.refresh(camera)
         publish("camera.status", CameraOut.model_validate(camera))
-    return DetectionAck(received=len(batch.tracks), new_tracks=new_tracks)
+    for incident, action in rule_results:
+        db.refresh(incident)
+        publish(
+            "incident.created" if action == "created" else "incident.updated",
+            IncidentOut.model_validate(incident),
+        )
+    return DetectionAck(
+        received=len(batch.tracks), new_tracks=new_tracks,
+        incidents=[
+            RuleIncident(incident_id=i.id, track_id=i.track_id,
+                         behavior_type=i.behavior_type, action=action)
+            for i, action in rule_results
+        ],
+    )
+
+
+@app.get("/rules", response_model=RulesOut)
+def current_rules(_=Depends(require_any)):
+    """The behavior-rule thresholds in use (set by COMPROCTOR_RULE_*)."""
+    c = rule_engine.config
+    return RulesOut(
+        turn_labels=sorted(c.turn_labels),
+        min_turn_seconds=c.min_turn_seconds,
+        turn_repetitions=c.turn_repetitions,
+        turn_window_seconds=c.turn_window_seconds,
+        lean_label=c.lean_label,
+        min_lean_seconds=c.min_lean_seconds,
+        gap_tolerance_seconds=c.gap_tolerance_seconds,
+        incident_cooldown_seconds=INCIDENT_COOLDOWN_SECONDS,
+    )
 
 
 def _camera_count(

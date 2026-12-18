@@ -11,6 +11,7 @@ Cooldown, incident IDs and evidence capture belong to the Week 7 Event Manager.
 ALL NUMBERS BELOW ARE FIRST-DRAFT GUESSES. Calibrate them with labeled test
 videos and normal-movement controls (Weeks 13-14).
 """
+import os
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -30,6 +31,33 @@ class RuleConfig:
     # --- smoothing ---
     # Short dropouts (a missed frame, one "normal" blip) do not break a run.
     gap_tolerance_seconds: float = 0.5
+
+
+# Environment variable -> RuleConfig field. Lets the thresholds be calibrated
+# (Weeks 13-14) without editing code.
+_ENV_SETTINGS = {
+    "COMPROCTOR_RULE_MIN_TURN_SECONDS": "min_turn_seconds",
+    "COMPROCTOR_RULE_TURN_REPETITIONS": "turn_repetitions",
+    "COMPROCTOR_RULE_TURN_WINDOW_SECONDS": "turn_window_seconds",
+    "COMPROCTOR_RULE_MIN_LEAN_SECONDS": "min_lean_seconds",
+    "COMPROCTOR_RULE_GAP_TOLERANCE_SECONDS": "gap_tolerance_seconds",
+}
+
+
+def rule_config_from_env() -> RuleConfig:
+    """RuleConfig with any thresholds overridden by environment variables."""
+    defaults = RuleConfig()
+    values = {}
+    for env_name, field_name in _ENV_SETTINGS.items():
+        raw = os.getenv(env_name)
+        if raw is None:
+            continue
+        kind = type(getattr(defaults, field_name))
+        value = kind(raw)
+        if value <= 0:
+            raise ValueError(f"{env_name} must be greater than 0")
+        values[field_name] = value
+    return RuleConfig(**values)
 
 
 @dataclass
@@ -56,12 +84,17 @@ class TrackBehaviorAnalyzer:
     _turn_run: _Run | None = None
     _lean_run: _Run | None = None
     _turns: deque = field(default_factory=deque)  # (start_ts, counted_at_ts)
+    _last_ts: float | None = None
 
     def observe(self, ts: float, label: str | None) -> list[BehaviorEvent]:
         """Feed one observation. `label=None` means unreliable/no data and is
-        never treated as suspicious. Timestamps must be non-decreasing."""
+        never treated as suspicious. A frame older than one already seen
+        (it arrived late over the network) is skipped."""
         cfg = self.config
         events: list[BehaviorEvent] = []
+        if self._last_ts is not None and ts < self._last_ts:
+            return events
+        self._last_ts = ts
 
         # Close runs that have gone stale (gap longer than the tolerance).
         if self._turn_run and ts - self._turn_run.last > cfg.gap_tolerance_seconds:
@@ -135,3 +168,8 @@ class BehaviorAnalyzer:
         if analyzer is None:
             analyzer = self._by_track[key] = TrackBehaviorAnalyzer(self.config)
         return analyzer.observe(ts, label)
+
+    def forget_session(self, session_id: int) -> None:
+        """Drop the rolling state of a finished session."""
+        for key in [k for k in self._by_track if k[0] == session_id]:
+            del self._by_track[key]

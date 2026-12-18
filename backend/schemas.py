@@ -116,6 +116,7 @@ class TrackObservation(BaseModel):
     pose_label: PoseLabel | None = None
     head_yaw: float | None = Field(default=None, ge=-180, le=180)  # degrees
     torso_tilt: float | None = Field(default=None, ge=-90, le=90)  # degrees
+    seat_id: SeatId | None = None  # from this camera's seat map, e.g. "R3-C4"
 
 
 class DetectionBatch(BaseModel):
@@ -134,9 +135,31 @@ class DetectionBatch(BaseModel):
         return self
 
 
+class RuleIncident(BaseModel):
+    """An incident the behavior rules created or extended from this batch.
+    The pipeline uploads the evidence frame for "created" ones."""
+    incident_id: int
+    track_id: int
+    behavior_type: str
+    action: Literal["created", "extended"]
+
+
 class DetectionAck(BaseModel):
     received: int
     new_tracks: int
+    incidents: list[RuleIncident] = []
+
+
+class RulesOut(BaseModel):
+    """The thresholds the server is using right now."""
+    turn_labels: list[str]
+    min_turn_seconds: float
+    turn_repetitions: int
+    turn_window_seconds: float
+    lean_label: str
+    min_lean_seconds: float
+    gap_tolerance_seconds: float
+    incident_cooldown_seconds: float
 
 
 class CameraCount(BaseModel):

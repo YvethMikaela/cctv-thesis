@@ -14,6 +14,7 @@ from sqlalchemy.pool import StaticPool
 from database import Base, get_db
 from main import app
 from models import User
+from rule_engine import engine as rule_engine
 from security import hash_password
 
 PIPELINE_KEY = "test-pipeline-key"
@@ -37,6 +38,7 @@ def raw_client(monkeypatch, tmp_path):
     """Client with NO credentials, a fresh in-memory DB, one professor
     account and a temporary evidence folder."""
     monkeypatch.setenv("COMPROCTOR_EVIDENCE_DIR", str(tmp_path / "evidence"))
+    rule_engine.reset()  # no rule state carried over between tests
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},

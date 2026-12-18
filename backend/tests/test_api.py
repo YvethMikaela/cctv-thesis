@@ -29,8 +29,8 @@ def test_repeated_frames_do_not_duplicate_tracks(setup):
     c = setup["client"]
     r1 = send(setup, setup["a"], [person(1)])
     r2 = send(setup, setup["a"], [person(1)])
-    assert r1.json() == {"received": 1, "new_tracks": 1}
-    assert r2.json() == {"received": 1, "new_tracks": 0}
+    assert r1.json() == {"received": 1, "new_tracks": 1, "incidents": []}
+    assert r2.json() == {"received": 1, "new_tracks": 0, "incidents": []}
     counts = c.get(f"/sessions/{setup['s']}/cameras/{setup['a']}/counts").json()
     assert counts["total_tracks_seen"] == 1
 
@@ -66,7 +66,7 @@ def test_naive_timestamp_is_accepted(setup):
 def test_empty_frame_is_ok(setup):
     r = send(setup, setup["a"], [])
     assert r.status_code == 201
-    assert r.json() == {"received": 0, "new_tracks": 0}
+    assert r.json() == {"received": 0, "new_tracks": 0, "incidents": []}
 
 
 def test_detection_rejected_when_session_stopped(setup):

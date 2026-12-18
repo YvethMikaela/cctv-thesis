@@ -1,11 +1,12 @@
 """Pretend to be Loren's AI pipeline.
 
-Sends fake per-frame detections (with pose labels) to /detections, runs the
-Week 6 rules and the Week 7 Event Manager, and talks to /incidents:
-  - first rule hit            -> POST /incidents        (new incident)
-  - more hits within cooldown -> PUT  /incidents/{id}/extend
-  - hit after the cooldown    -> POST /incidents        (new incident)
-  - after each new incident   -> POST /incidents/{id}/evidence (fake JPEG)
+Sends fake per-frame detections (pose label + seat) to /detections. The
+SERVER runs the behavior rules and creates or extends incidents; each reply
+lists them. For every newly created incident this script uploads a fake
+evidence JPEG, as the real pipeline would upload the alert frame:
+  - 3 head turns              -> incident created   (repeated_head_turning)
+  - 3 more turns soon after   -> same incident extended
+  - 3 turns after a long calm -> a second incident
 
 Usage (server must be running, with the same COMPROCTOR_PIPELINE_KEY):
     python simulate_pipeline.py
@@ -21,12 +22,10 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from behavior_rules import BehaviorAnalyzer
-from event_manager import EventManager
-
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 FPS = 10
 TRACK_ID = 1
+SEAT_ID = "R2-C3"
 
 TURNS = [
     ("head_left", 1.5), ("normal", 2), ("head_right", 1.5), ("normal", 2),
@@ -91,8 +90,6 @@ def main():
 
     total = sum(sec for _, sec in SCRIPT)
     t0 = (datetime.now(timezone.utc) - timedelta(seconds=total + 1)).timestamp()
-    analyzer = BehaviorAnalyzer()
-    manager = EventManager()  # in the real pipeline: capture_evidence=<save image>
 
     t = t0
     for label, seconds in SCRIPT:
@@ -106,40 +103,20 @@ def main():
                     "bbox": {"x1": 100, "y1": 50, "x2": 220, "y2": 300},
                     "person_confidence": 0.9,
                     "pose_label": label,
+                    "seat_id": SEAT_ID,
                 }],
             }
-            client.post("/detections", json=frame).raise_for_status()
-
-            for ev in analyzer.observe(session_id, camera_id, TRACK_ID, t, label):
-                d = manager.handle(session_id, camera_id, TRACK_ID, ev)
-                if d.action == "create":
-                    r = client.post("/incidents", json={
-                        "session_id": session_id,
-                        "camera_id": camera_id,
-                        "track_id": TRACK_ID,
-                        "behavior_type": d.behavior_type,
-                        "start_ts": iso(d.start_ts),
-                        "end_ts": iso(d.end_ts),
-                        "evidence_path": d.evidence_path,
-                    })
-                    if r.status_code == 201:
-                        manager.record_incident_id(
-                            session_id, camera_id, TRACK_ID,
-                            d.behavior_type, r.json()["id"],
-                        )
-                        client.post(
-                            f"/incidents/{r.json()['id']}/evidence",
-                            files={"file": ("evidence.jpg", FAKE_JPEG,
-                                            "image/jpeg")},
-                        ).raise_for_status()
-                    print(f"CREATE  {d.behavior_type} -> {r.status_code}",
-                          r.json().get("id", r.json()))
-                elif d.action == "extend":
-                    r = client.put(f"/incidents/{d.incident_id}/extend",
-                                   json={"end_ts": iso(d.end_ts)})
-                    print(f"EXTEND  incident {d.incident_id} -> {r.status_code}")
-                else:
-                    print(f"IGNORE  {d.reason}")
+            r = client.post("/detections", json=frame)
+            r.raise_for_status()
+            for hit in r.json()["incidents"]:
+                print(f"{hit['action'].upper():8} incident #{hit['incident_id']} "
+                      f"{hit['behavior_type']} (track {hit['track_id']})")
+                if hit["action"] == "created":
+                    client.post(
+                        f"/incidents/{hit['incident_id']}/evidence",
+                        files={"file": ("evidence.jpg", FAKE_JPEG,
+                                        "image/jpeg")},
+                    ).raise_for_status()
             t += 1 / FPS
 
     print("\nDone. Open the app (or /docs with a professor token) to see "

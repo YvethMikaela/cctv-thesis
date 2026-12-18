@@ -39,6 +39,10 @@ python -m pytest -q               # all tests should pass
    then the **Authorize** button: paste the token under **HTTPBearer**, and
    the pipeline key under **APIKeyHeader** to try the pipeline endpoints.
 
+   Behavior-rule thresholds can be changed for calibration with the
+   `COMPROCTOR_RULE_*` settings (see section 3 of the API contract);
+   `GET /rules` shows the values in use.
+
    Real-time alerts for the app: `ws://<PC-IP>:8000/ws/alerts?token=<token>`
    (not shown in `/docs`; see section 10 of the API contract).
 

@@ -40,6 +40,7 @@ def get_db():
 _ADDED_COLUMNS = {
     "monitoring_sessions": {"started_by": "INTEGER REFERENCES users(id)"},
     "camera_status": {"last_heartbeat": "DATETIME"},
+    "tracks": {"last_seat_id": "TEXT"},
     "incidents": {
         "reviewed_by": "INTEGER REFERENCES users(id)",
         "evidence_uploaded": "BOOLEAN NOT NULL DEFAULT 0",
