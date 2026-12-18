@@ -1,6 +1,6 @@
 # Checklist: AI pipeline (`model/`) → backend
 
-For: Loren (Member 1) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.8
+For: Loren (Member 1) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.9
 
 The backend accepts what `model/` sends today (`POST /events`). The items below
 connect the pipeline to the parts of the system that the adviser asked for:
@@ -8,10 +8,15 @@ the **measurable behaviors** (repeated head turning, sustained leaning), the
 **camera watchdog**, and the **per-camera counts**.
 
 A working reference for items 1–7 is in
-[`docs/backend_client_example.py`](backend_client_example.py). It was tested
-against the real backend: it created one `repeated_head_turning` and one
-`sustained_lateral_leaning` incident, both with seat `R2-C3` and an evidence
-image. You can copy it into `model/src/backend_client.py` and change it as needed.
+[`docs/backend_client_example.py`](backend_client_example.py). It takes
+`Pipeline.process()`'s `detections` **exactly as they are today**. Tested
+against the real backend with that format: a student who turned while leaning
+produced one `repeated_head_turning` and one `sustained_lateral_leaning`
+incident, each with an evidence image. You can copy it into
+`model/src/backend_client.py` and change it as needed.
+
+**Shortest path:** item 1, then copy the example and call it from `run.py`
+(usage at the top of the file). That covers items 2, 3, 5, 6 and 7.
 
 Priority: **🔴 needed now** · 🟡 needed before the two-camera test · ⚪ cleanup
 
@@ -70,8 +75,8 @@ One batch = all students in one frame of one camera:
   "tracks": [
     { "track_id": 3,
       "bbox": {"x1": 100, "y1": 120, "x2": 300, "y2": 500},
-      "person_confidence": 0.91,
-      "pose_label": "head_left",
+      "head_label": "head_left",
+      "body_label": "normal",
       "seat_id": "R2-C3" }
   ]
 }
@@ -85,46 +90,39 @@ Notes:
 - Do the HTTP in a background thread so the video loop never waits (the
   example uses one worker thread and drops old batches when the network is slow).
 
-## 🔴 3. One `pose_label` per student per frame
+## 🔴 3. Send the head and body labels as they are
 
-The pipeline has two labels per student (head classifier and body
-classifier); `/detections` takes one. The example uses `pose_label_for()`:
+The backend takes the two classifier outputs separately, so **no conversion
+is needed**: `detections` from `Pipeline.process()` already has `head` and
+`body`. A student who turns their head while leaning counts for both rules.
 
-| Pipeline output | `pose_label` sent |
+| Pipeline output | Sent as |
 |---|---|
-| head or body is `calibrating` | `null` (no reliable data, never suspicious) |
-| head is `head_left` / `head_right` / `head_behind` | that head label |
-| otherwise body is `lean` | `lean` |
-| otherwise head is `head_forward_peek` | `head_forward_peek` |
-| otherwise body is `arm_extended` | `arm_extended` |
-| otherwise | `normal` |
+| `head`: `head_left`, `head_right`, `head_behind`, `head_forward_peek`, `normal` | `head_label` |
+| `body`: `lean`, `arm_extended`, `normal` | `body_label` |
+| `calibrating` | `null` (no reliable data, never suspicious) |
+| anything else (e.g. a typo) | `null`, and the example prints a warning once |
 
 Send the label **after** the `min_confidence` check (already done in
 `Pipeline.process`), and **before** the `EventFilter` majority vote: the
-server needs the raw per-frame label, not the voted alert.
+server needs the raw per-frame label, not the voted alert. The example's
+`to_track()` does all of this.
 
-⚠️ **To agree on:** a student who turns their head *while* leaning is sent as
-turning, so their lean timer breaks. If this happens often in the test videos,
-tell Yveth and the backend can accept `head_label` and `body_label` separately.
+An unknown label in a track makes the backend reject the whole batch (`422`),
+which is why the example turns it into `null`. See item 10 for typos found in
+`data/labels.csv`.
 
-## 🔴 4. Add the person score and seat to `detections`
+## 🟡 4. Add the seat to `detections` (person score optional)
 
-`Pipeline.process()` returns `detections` with `track_id`, `box`, `head`,
-`body`. Two more fields are needed:
-
-- **`score`**: the YOLO person confidence. `detect_people` in `src/pose.py`
-  does not return it yet. Add it from `result.boxes.conf`:
-
-  ```python
-  scores = result.boxes.conf.cpu().numpy()
-  ...
-  people.append({..., "score": float(scores[i])})
-  ```
-
-  and copy it into each `detections.append({...})` in `src/pipeline.py`.
-- **`seat_id`**: `self.seat_mapper.seat_for_box(person["box"])` (or `None`
-  when there is no seat map). Same code as in `_make_event`, but for every
-  student, not only alerted ones.
+- **`seat_id`**: in `Pipeline.process()`, add
+  `"seat_id": self.seat_mapper.seat_for_box(person["box"]) if self.seat_mapper else None`
+  to each `detections.append({...})`. Same code as in `_make_event`, but for
+  every student, not only alerted ones. Without it, incidents from
+  `/detections` have no seat.
+- **`score`** (optional): the YOLO person confidence. The backend accepts
+  tracks without it. If you want it stored, add
+  `"score": float(result.boxes.conf[i])` in `detect_people` (`src/pose.py`)
+  and copy it into `detections`. The rules and counts do not use it.
 
 ## 🔴 5. Upload evidence for incidents the server creates
 
@@ -187,6 +185,13 @@ seats of the two cameras are never combined by the backend.
 - `timestamp` in `_make_event` uses `datetime.now()` without a timezone. The
   backend treats it as this PC's local time, which is fine while both run on the
   same PC; `datetime.now(timezone.utc).isoformat()` is safer.
+- `data/labels.csv` has label typos: `head_righ` (1 row), `head_lright`
+  (1 row), and 1 row with blank labels. If the classifier was trained on it,
+  it may output those labels. Fix the rows and retrain; `data/keypoints.csv`
+  is clean.
+- Very few examples for some labels in `data/labels.csv`: `arm_extended` 4,
+  `head_forward_peek` 12, `head_behind` 17, `lean` 66 (out of about 2,000).
+  Expect weak results for these until more are labeled.
 - `confidence` in alerts is accepted but **not stored or shown**, so it cannot
   look like a probability of cheating. No change needed; just do not expect it in the app.
 - `clip_path` (MP4) is not used by the backend; evidence is a single JPEG.

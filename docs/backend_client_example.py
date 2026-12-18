@@ -9,6 +9,8 @@ What it does, per docs/CHECKLIST_LOREN.md:
   - sends the X-API-Key header on every request
   - registers this camera once and reuses its numeric id
   - follows the running monitoring session (GET /sessions/active)
+  - sends the head and body classifier labels as they are (no conversion),
+    and works with Pipeline.process()'s detections without any change
   - sends POST /detections about 5 times per second, even with no people
     (that is the camera's heartbeat for the watchdog)
   - uploads the evidence JPEG for every incident the server reports "created"
@@ -33,49 +35,51 @@ from datetime import datetime, timezone
 import cv2
 import requests
 
-TURN_LABELS = {"head_left", "head_right", "head_behind"}
+# Labels the backend accepts from each classifier (API_CONTRACT.md section 6).
+HEAD_LABELS = {"head_left", "head_right", "head_behind", "head_forward_peek", "normal"}
+BODY_LABELS = {"lean", "arm_extended", "normal"}
+
+_warned = set()
 
 
-def pose_label_for(head, body):
+def clean_label(label, allowed):
+    """The label if the backend accepts it, otherwise None.
+
+    "calibrating" becomes None (no reliable data, never suspicious). An
+    unknown label (for example a typo that got into the training data) also
+    becomes None instead of making the backend reject the whole batch; it is
+    printed once so it can be fixed.
     """
-    Turn the pipeline's two labels (head classifier, body classifier) into the
-    single pose_label that /detections takes.
-
-    None means "no reliable data" (still calibrating), never "suspicious".
-    Head turns come first, then lean. A student who turns AND leans in the
-    same frame is reported as turning; see the open item in the checklist.
-    """
-    if head == "calibrating" or body == "calibrating":
-        return None
-    if head in TURN_LABELS:
-        return head
-    if body == "lean":
-        return "lean"
-    if head == "head_forward_peek":
-        return head
-    if body == "arm_extended":
-        return body
-    return "normal"
+    if label in allowed:
+        return label
+    if label not in (None, "calibrating") and label not in _warned:
+        _warned.add(label)
+        print(f"[backend] unknown label {label!r} sent as null; check the classifier")
+    return None
 
 
 def to_track(detection):
     """One entry of Pipeline.process()'s `detections` -> one /detections track.
 
-    Expects the detection dict to also carry "score" (YOLO person confidence)
-    and "seat_id" (see checklist items 3 and 4). Returns None for a box the
-    backend would reject.
+    Sends the head and body classifier labels separately, so a student who
+    turns while leaning counts for both rules. Uses "seat_id" and "score"
+    (YOLO person confidence) when the detection has them; both are optional.
+    Returns None for a box the backend would reject.
     """
     x1, y1, x2, y2 = [max(0.0, float(v)) for v in detection["box"]]
     if x2 <= x1 or y2 <= y1:
         return None
-    score = detection.get("score")
-    return {
+    track = {
         "track_id": int(detection["track_id"]),
         "bbox": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
-        "person_confidence": min(1.0, max(0.0, float(score))) if score is not None else 0.0,
-        "pose_label": pose_label_for(detection.get("head"), detection.get("body")),
+        "head_label": clean_label(detection.get("head"), HEAD_LABELS),
+        "body_label": clean_label(detection.get("body"), BODY_LABELS),
         "seat_id": detection.get("seat_id"),
     }
+    score = detection.get("score")
+    if score is not None:
+        track["person_confidence"] = min(1.0, max(0.0, float(score)))
+    return track
 
 
 def jpeg_bytes(frame, box=None, max_width=1280, quality=85):

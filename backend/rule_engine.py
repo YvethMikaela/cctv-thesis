@@ -37,7 +37,8 @@ class RuleEngine:
             self._analyzer = BehaviorAnalyzer(self.config)
 
     def observe(self, session_id: int, camera_id: int, track_id: int,
-                ts: float, label: str | None) -> list[BehaviorEvent]:
+                ts: float, label) -> list[BehaviorEvent]:
+        """`label`: one label, several labels of the same frame, or None."""
         with self._lock:
             return self._analyzer.observe(
                 session_id, camera_id, track_id, ts, label)

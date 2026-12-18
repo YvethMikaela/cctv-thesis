@@ -208,3 +208,70 @@ def test_bad_threshold_settings_are_rejected(monkeypatch, value):
 def test_get_rules_needs_credentials(raw_client):
     raw_client.headers.clear()
     assert raw_client.get("/rules").status_code == 401
+
+
+# ---------- head_label + body_label (the pipeline's two classifiers) ----------
+
+def post_split(ctx, t, head, body, track=1, seat=None, conf=True):
+    track_json = {"track_id": track,
+                  "bbox": {"x1": 10, "y1": 10, "x2": 100, "y2": 200},
+                  "head_label": head, "body_label": body}
+    if conf:
+        track_json["person_confidence"] = 0.9
+    if seat:
+        track_json["seat_id"] = seat
+    return ctx["client"].post("/detections", json={
+        "session_id": ctx["s"], "camera_id": ctx["a"],
+        "frame_ts": (T0 + timedelta(seconds=t)).isoformat(),
+        "tracks": [track_json],
+    })
+
+
+def test_head_and_body_labels_both_feed_the_rules(setup):
+    """A student who turns while leaning gets both incidents."""
+    t, found = 0.0, []
+    for i in range(3):
+        for head, secs in (("head_left" if i % 2 == 0 else "head_right", 1.5),
+                           ("normal", 2.0)):
+            for _ in range(int(secs * 5)):
+                r = post_split(setup, t, head, "lean", seat="R1-C2")
+                assert r.status_code == 201, r.text
+                found += r.json()["incidents"]
+                t += 0.2
+    kinds = sorted(i["behavior_type"] for i in found if i["action"] == "created")
+    assert kinds == ["repeated_head_turning", "sustained_lateral_leaning"]
+    assert {i["seat_id"] for i in incidents(setup)} == {"R1-C2"}
+
+
+def test_person_confidence_is_optional(setup):
+    r = post_split(setup, 0, "normal", "normal", conf=False)
+    assert r.status_code == 201, r.text
+    assert r.json()["received"] == 1
+
+
+def test_null_head_and_body_labels_are_accepted_and_never_suspicious(setup):
+    for i in range(60):
+        r = post_split(setup, i * 0.2, None, None)
+        assert r.status_code == 201, r.text
+    assert incidents(setup) == []
+
+
+def test_pose_label_and_split_labels_together_are_rejected(setup):
+    p = person(1)
+    p.update({"pose_label": "lean", "body_label": "lean"})
+    r = setup["client"].post("/detections", json={
+        "session_id": setup["s"], "camera_id": setup["a"],
+        "frame_ts": T0.isoformat(), "tracks": [p]})
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("field,value", [
+    ("head_label", "lean"), ("body_label", "head_left"), ("head_label", "cheating"),
+])
+def test_labels_must_belong_to_their_classifier(setup, field, value):
+    p = person(1)
+    p[field] = value
+    r = setup["client"].post("/detections", json={
+        "session_id": setup["s"], "camera_id": setup["a"],
+        "frame_ts": T0.isoformat(), "tracks": [p]})
+    assert r.status_code == 422

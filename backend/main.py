@@ -267,6 +267,12 @@ def stop_session(
 
 # ---------- tracking ingestion (Week 5) ----------
 
+def pose_summary(obs) -> str | None:
+    """Labels of one student in one frame for Track.last_pose_label,
+    e.g. "head_left" or "head_left+lean"."""
+    return "+".join(obs.labels()) or None
+
+
 @app.post("/detections", response_model=DetectionAck, status_code=201)
 def ingest_detections(
     batch: DetectionBatch,
@@ -306,7 +312,7 @@ def ingest_detections(
                     last_seen=frame_ts,
                     last_bbox=bbox,
                     last_person_confidence=obs.person_confidence,
-                    last_pose_label=obs.pose_label,
+                    last_pose_label=pose_summary(obs),
                     last_head_yaw=obs.head_yaw,
                     last_torso_tilt=obs.torso_tilt,
                     last_seat_id=obs.seat_id,
@@ -319,7 +325,7 @@ def ingest_detections(
                 track.last_seen = frame_ts
                 track.last_bbox = bbox
                 track.last_person_confidence = obs.person_confidence
-                track.last_pose_label = obs.pose_label
+                track.last_pose_label = pose_summary(obs)
                 track.last_head_yaw = obs.head_yaw
                 track.last_torso_tilt = obs.torso_tilt
                 track.last_seat_id = obs.seat_id
@@ -337,7 +343,7 @@ def ingest_detections(
     for obs in batch.tracks:
         for hit in rule_engine.observe(batch.session_id, batch.camera_id,
                                        obs.track_id, frame_epoch,
-                                       obs.pose_label):
+                                       obs.labels() or None):
             incident, action = record_rule_event(
                 db, batch.session_id, batch.camera_id, obs.track_id,
                 obs.seat_id, hit, INCIDENT_COOLDOWN_SECONDS,

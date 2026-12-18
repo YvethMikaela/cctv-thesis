@@ -125,7 +125,7 @@ No exam timer: a session is only started and stopped.
 | first_seen / last_seen | DATETIME | UTC |
 | last_bbox | JSON | `{x1, y1, x2, y2}` in pixels |
 | last_person_confidence | REAL | YOLO person-detection score only |
-| last_pose_label | TEXT | latest per-frame label, may be null |
+| last_pose_label | TEXT | latest per-frame label(s), e.g. `head_left` or `head_left+lean`; may be null |
 | last_head_yaw | REAL | degrees, may be null |
 | last_torso_tilt | REAL | degrees, may be null |
 | last_seat_id | TEXT | latest seat from this camera's seat map, may be null |

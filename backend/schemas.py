@@ -21,6 +21,12 @@ PoseLabel = Literal[
     "head_left", "head_right", "head_behind", "head_forward_peek",
     "arm_extended", "lean", "normal",
 ]
+# The AI pipeline's two classifiers, sent separately (instead of pose_label)
+# so a student can turn their head and lean in the same frame.
+HeadLabel = Literal[
+    "head_left", "head_right", "head_behind", "head_forward_peek", "normal",
+]
+BodyLabel = Literal["lean", "arm_extended", "normal"]
 
 
 # Seat label from the pipeline's seat map, e.g. "R3-C4" (row 3, column 4).
@@ -110,13 +116,32 @@ class BBox(BaseModel):
 class TrackObservation(BaseModel):
     track_id: int = Field(ge=0)  # temporary, unique per camera only
     bbox: BBox
-    person_confidence: float = Field(ge=0, le=1)  # YOLO person score only
+    # YOLO person score only. Optional: not used by the rules or counts.
+    person_confidence: float | None = Field(default=None, ge=0, le=1)
     # Per-frame pose output from the AI pipeline. All optional: None means
     # "not reliable / not available" and must never be treated as suspicious.
+    # Send EITHER pose_label (one label) OR head_label + body_label.
     pose_label: PoseLabel | None = None
+    head_label: HeadLabel | None = None
+    body_label: BodyLabel | None = None
     head_yaw: float | None = Field(default=None, ge=-180, le=180)  # degrees
     torso_tilt: float | None = Field(default=None, ge=-90, le=90)  # degrees
     seat_id: SeatId | None = None  # from this camera's seat map, e.g. "R3-C4"
+
+    @model_validator(mode="after")
+    def one_label_style(self):
+        if self.pose_label is not None and (
+            self.head_label is not None or self.body_label is not None
+        ):
+            raise ValueError(
+                "send either pose_label or head_label/body_label, not both")
+        return self
+
+    def labels(self) -> tuple[str, ...]:
+        """Every label reported for this student in this frame."""
+        return tuple(label for label in
+                     (self.pose_label, self.head_label, self.body_label)
+                     if label is not None)
 
 
 class DetectionBatch(BaseModel):

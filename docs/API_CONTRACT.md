@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.8)
+# ComProctor — API Contract (Draft v0.9)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -63,6 +63,8 @@ Status legend: ✅ implemented in `backend/main.py` (covered by tests) ·
 | camera `status` | `online`, `offline` |
 | session `status` | `running`, `stopped` |
 | `pose_label` (per frame, optional) | `head_left`, `head_right`, `head_behind`, `head_forward_peek`, `arm_extended`, `lean`, `normal` |
+| `head_label` (per frame, optional) | `head_left`, `head_right`, `head_behind`, `head_forward_peek`, `normal` |
+| `body_label` (per frame, optional) | `lean`, `arm_extended`, `normal` |
 
 ---
 
@@ -239,7 +241,8 @@ session must be `running` (`409` otherwise).
       "track_id": 4,
       "bbox": { "x1": 312, "y1": 120, "x2": 401, "y2": 330 },
       "person_confidence": 0.91,
-      "pose_label": "head_left",
+      "head_label": "head_left",
+      "body_label": "lean",
       "head_yaw": -38.5,
       "torso_tilt": 4.0,
       "seat_id": "R3-C4"
@@ -252,8 +255,10 @@ session must be `running` (`409` otherwise).
 |---|---|
 | `tracks` | 0 to 200 items, no duplicate `track_id` in one frame |
 | `bbox` | pixels, `x2 > x1`, `y2 > y1` |
-| `person_confidence` | 0 to 1, YOLO person score only |
-| `pose_label`, `head_yaw`, `torso_tilt` | optional; `null` means "not reliable", never "suspicious". Yaw −180…180°, tilt −90…90° |
+| `person_confidence` | optional; 0 to 1, YOLO person score only. Not used by the rules or counts |
+| `head_label`, `body_label` | optional; the pipeline's two classifiers, sent as they are. A student can turn and lean in the same frame, and both rules see it |
+| `pose_label` | optional; one label instead of `head_label`/`body_label` (used by `simulate_pipeline.py`). Sending both styles in one track → `422` |
+| labels, `head_yaw`, `torso_tilt` | `null` means "not reliable", never "suspicious". Yaw −180…180°, tilt −90…90°. An unknown label → `422` for the whole batch |
 | `seat_id` | optional; seat from this camera's seat map (`R3-C4`) |
 
 ```json
@@ -283,7 +288,7 @@ the watchdog (section 4).
 
 ## 6a. Behavior rules (run by the server) ✅
 
-The server feeds every `pose_label` to the temporal rules in
+The server feeds every label (`head_label` and `body_label`, or `pose_label`) to the temporal rules in
 `backend/behavior_rules.py`, one rolling state per session, camera and
 student (`track_id`). The same `track_id` on two cameras is never combined.
 A rule hit becomes an incident (`Pending`), or extends the open one if the
@@ -523,7 +528,7 @@ App behavior (Flutter side):
 
 1. App: `POST /sessions/start` → gets `session_id`.
 2. Pipeline: `GET /sessions/active` → sends `POST /detections` about 5 times
-   per second per camera, with each student's `pose_label` (and `seat_id`).
+   per second per camera, with each student's `head_label`/`body_label` (and `seat_id`).
 3. Server's behavior rules (section 6a) decide that a temporal rule is met →
    incident saved as `Pending` → WebSocket `incident.created` to the app. The
    `/detections` reply names the incident.
