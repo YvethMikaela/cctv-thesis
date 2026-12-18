@@ -4,7 +4,17 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+import anyio
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -19,6 +29,7 @@ from evidence import (
     save_evidence,
 )
 from models import CameraStatus, Incident, MonitoringSession, Track, User
+from realtime import manager, ping_interval, ping_message, publish, publish_async
 from schemas import (
     CameraCount,
     CameraCreate,
@@ -43,6 +54,7 @@ from security import (
     require_pipeline,
     require_professor,
     token_ttl,
+    user_from_token,
     verify_password,
 )
 from timeutil import to_utc
@@ -148,6 +160,7 @@ def register_camera(
     db.add(camera)
     db.commit()
     db.refresh(camera)
+    publish("camera.status", CameraOut.model_validate(camera))
     return camera
 
 
@@ -159,10 +172,13 @@ def update_camera_status(
     _=Depends(require_pipeline),
 ):
     camera = get_camera_or_404(db, camera_id)
+    changed = camera.status != request.status
     camera.status = request.status
     camera.last_seen = to_utc()  # also records when it went offline
     db.commit()
     db.refresh(camera)
+    if changed:
+        publish("camera.status", CameraOut.model_validate(camera))
     return camera
 
 
@@ -210,6 +226,7 @@ def start_session(
     db.add(session)
     db.commit()
     db.refresh(session)
+    publish("session.status", SessionOut.model_validate(session))
     return session
 
 
@@ -227,6 +244,7 @@ def stop_session(
     session.ended_at = to_utc()
     db.commit()
     db.refresh(session)
+    publish("session.status", SessionOut.model_validate(session))
     return session
 
 
@@ -289,10 +307,14 @@ def ingest_detections(
             if frame_ts < to_utc(track.first_seen):
                 track.first_seen = frame_ts
 
+    came_online = camera.status != "online"
     camera.status = "online"
     camera.last_seen = to_utc()
 
     db.commit()
+    if came_online:
+        db.refresh(camera)
+        publish("camera.status", CameraOut.model_validate(camera))
     return DetectionAck(received=len(batch.tracks), new_tracks=new_tracks)
 
 
@@ -420,6 +442,7 @@ def create_incident(
     db.add(incident)
     db.commit()
     db.refresh(incident)
+    publish("incident.created", IncidentOut.model_validate(incident))
     return incident
 
 
@@ -503,10 +526,13 @@ def extend_incident(
     new_end = to_utc(request.end_ts)
     if new_end < to_utc(incident.start_ts):
         raise HTTPException(422, "end_ts cannot be earlier than start_ts.")
-    if incident.end_ts is None or new_end > to_utc(incident.end_ts):
+    changed = incident.end_ts is None or new_end > to_utc(incident.end_ts)
+    if changed:
         incident.end_ts = new_end
     db.commit()
     db.refresh(incident)
+    if changed:
+        publish("incident.updated", IncidentOut.model_validate(incident))
     return incident
 
 
@@ -526,6 +552,7 @@ def review_incident(
     incident.reviewed_by = user.id
     db.commit()
     db.refresh(incident)
+    publish("incident.updated", IncidentOut.model_validate(incident))
     return incident
 
 
@@ -571,6 +598,7 @@ async def upload_evidence(
     incident.evidence_uploaded = True
     db.commit()
     db.refresh(incident)
+    await publish_async("incident.updated", IncidentOut.model_validate(incident))
     return incident
 
 
@@ -609,3 +637,54 @@ def purge_evidence(
     days = retention_days()
     return PurgeResult(deleted=purge_expired_evidence(db, days),
                        retention_days=days)
+
+
+# ---------- real-time alerts (WebSocket) ----------
+
+WS_POLICY_VIOLATION = 1008  # standard close code: not allowed
+WS_TRY_AGAIN_LATER = 1013
+
+
+@app.websocket("/ws/alerts")
+async def alerts_socket(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Professor-only stream of incident, camera and session changes.
+
+    Token: ?token=<access_token>, or an "Authorization: Bearer" header.
+    A ping is sent right after connecting and then every 15 s, so the app can
+    tell a quiet classroom from a dropped connection.
+    """
+    if token is None:
+        auth = websocket.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    user = user_from_token(token, db) if token else None
+    db.close()  # do not hold a DB session for the whole connection
+    if user is None:
+        await websocket.close(code=WS_POLICY_VIOLATION)
+        return
+
+    await websocket.accept()
+    if not await manager.add(websocket):
+        await websocket.close(code=WS_TRY_AGAIN_LATER,
+                              reason="Too many connections.")
+        return
+    try:
+        await websocket.send_json(ping_message())
+        while True:
+            # The app does not need to send anything. Anything it sends is
+            # ignored; silence just means it is time for the next ping.
+            try:
+                with anyio.fail_after(ping_interval()):
+                    message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+            except TimeoutError:
+                await websocket.send_json(ping_message())
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await manager.remove(websocket)

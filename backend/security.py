@@ -97,6 +97,11 @@ def _user_from_token(token: str, db: Session) -> User | None:
     return user
 
 
+def user_from_token(token: str, db: Session) -> User | None:
+    """Public helper for the WebSocket endpoint."""
+    return _user_from_token(token, db)
+
+
 def _is_pipeline(api_key: str | None) -> bool:
     expected = pipeline_key()
     return (

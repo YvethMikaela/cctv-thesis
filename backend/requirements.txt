@@ -4,5 +4,6 @@ sqlalchemy
 pydantic>=2
 pyjwt>=2.8
 python-multipart
+websockets
 pytest
 httpx

@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.2)
+# ComProctor — API Contract (Draft v0.3)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -74,7 +74,7 @@ Status legend: ✅ implemented in `backend/main.py` (covered by tests) ·
 | Incidents: list, detail, review, export | – | ✅ |
 | Evidence: upload | ✅ | – |
 | Evidence: view, purge | – | ✅ |
-| WebSocket alerts | – | 🟡 |
+| WebSocket alerts | – | ✅ |
 
 ---
 
@@ -386,11 +386,19 @@ for the report. The purge runs every time the server starts, and on demand:
 
 ---
 
-## 10. Real-time alerts — WebSocket 🟡
+## 10. Real-time alerts — WebSocket ✅
 
 ### `WS /ws/alerts?token=<access_token>`
 
-The server sends JSON messages:
+Professor token only. The token can also be sent as an
+`Authorization: Bearer <access_token>` header if the WebSocket library allows
+headers. A missing, invalid or expired token (or only the pipeline key) is
+refused during the handshake (HTTP 403 / close code `1008`): the app should
+then go back to the login screen. At most 20 phones can be connected; the
+21st is closed with code `1013` ("try again later").
+
+The server sends JSON messages. The app does not need to send anything;
+anything it sends is ignored.
 
 ```json
 { "type": "incident.created", "data": { /* incident object */ } }
@@ -400,10 +408,29 @@ The server sends JSON messages:
 { "type": "ping",             "data": { "server_time": "2026-12-06T08:01:30Z" } }
 ```
 
-- `ping` every 15 s. If the app gets nothing for 30 s it shows an
-  **Offline / Disconnected** banner and reconnects (1 s, 2 s, 4 s … up to 30 s).
-- After reconnecting, the app calls `GET /incidents?session_id=…` to fetch
-  anything it missed, so no incident is lost during a network drop.
+`data` has exactly the same shape as the REST responses (incident object in
+section 8, camera in section 4, session in section 5), so the app can reuse
+its models.
+
+| Message | Sent when |
+|---|---|
+| `ping` | right after connecting, then every 15 s with no other traffic |
+| `incident.created` | the pipeline creates an incident (always `Pending`) |
+| `incident.updated` | the incident's end time moves later, its evidence image is uploaded (`has_evidence` becomes `true`), or a professor reviews it |
+| `camera.status` | a camera is registered, or its status really changes (`offline` → `online` on the first detections, or the pipeline reports it `offline`) |
+| `session.status` | a session is started or stopped |
+
+Nothing is sent for rejected requests (e.g. a duplicate incident) or for
+updates that change nothing.
+
+App behavior (Flutter side):
+
+- If nothing arrives for 30 s, show an **Offline / Disconnected** banner and
+  reconnect with back-off (1 s, 2 s, 4 s … up to 30 s).
+- After every (re)connect, call `GET /incidents?session_id=…` and
+  `GET /cameras` to catch up. The WebSocket is only a fast signal; the
+  database is the source of truth, so nothing is lost during a network drop.
+- Several phones can be connected at once; each gets every message.
 
 ---
 
@@ -449,3 +476,6 @@ server. Field mapping:
 3. Evidence retention period (default is 30 days for now), and who besides the professor may view images.
 4. Whether short evidence clips are needed or a single image is enough.
 5. Token lifetime (proposed: 8 hours, about one exam day).
+6. Camera watchdog: whether the backend should mark a camera `offline` by
+   itself when no detections arrive for N seconds (today only the pipeline
+   reports `offline`).
