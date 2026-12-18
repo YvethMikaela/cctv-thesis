@@ -172,3 +172,27 @@ def test_same_track_id_on_two_cameras_each_fire_on_their_own():
         events += mgr.observe(1, 1, 1, ts, "lean")
         events += mgr.observe(1, 2, 1, ts, "normal")
     assert len(events) == 1
+
+
+# ---------- head and body labels in the same frame ----------
+
+def test_turning_while_leaning_counts_for_both_rules():
+    a = TrackBehaviorAnalyzer(RuleConfig())
+    events, t = [], 0.0
+    # Lean the whole time; turn the head 3 times meanwhile.
+    for i in range(3):
+        ev, t = feed(a, t, 1.5, ("head_left", "lean"))
+        events += ev
+        ev, t = feed(a, t + 1 / FPS, 2.0, ("normal", "lean"))
+        events += ev
+        t += 1 / FPS
+    kinds = sorted(e.behavior_type for e in events)
+    assert kinds == ["repeated_head_turning", "sustained_lateral_leaning"]
+
+
+def test_label_collection_with_none_is_unreliable_data():
+    a = TrackBehaviorAnalyzer(RuleConfig())
+    events, _ = feed(a, 0.0, 10, (None, None))
+    assert events == []
+    events, _ = feed(a, 20.0, 10, [])
+    assert events == []
