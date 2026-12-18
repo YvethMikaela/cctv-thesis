@@ -42,13 +42,31 @@ Trains both classifiers and writes, for each, to `evaluation/head/` and `evaluat
 (measured on participants held out of training). Models are saved to `models/`.
 
 ### 3. Run
-```bash
-uvicorn src.api:app --host 0.0.0.0 --port 8000     # terminal 1 (backend)
-python run.py --show                                # terminal 2 (pipeline)
-python run.py --source clips/test1.mp4 --show --no-send   # test on a video
+The real server is `backend/` (not `src/api.py`, which is an old prototype kept only for the self-test).
+
+```powershell
+# Window 1, from backend\
+$env:COMPROCTOR_SECRET_KEY = "<long random text>"
+$env:COMPROCTOR_PIPELINE_KEY = "<pipeline key>"
+python -m uvicorn main:app --host 0.0.0.0 --port 8000
+# In Swagger (http://localhost:8000/docs): log in, then POST /sessions/start
+
+# Window 2, from model\
+$env:COMPROCTOR_PIPELINE_KEY = "<same pipeline key>"
+python run.py --source clips/test1.mp4 --show
+python run.py --source clips/test1.mp4 --show --no-send   # offline test, sends nothing
 ```
+- Never put the pipeline key in `config.yaml`. Without it every request gets 401 (printed as a warning).
+- The pipeline registers its camera (`camera.id`) and sends nothing until a session is active.
+- About 5 times per second it sends every student's raw head/body label to `POST /detections`.
+  The backend turns them into `repeated_head_turning` and `sustained_lateral_leaning` incidents;
+  the pipeline then uploads the evidence image. Single-label alerts still go to `POST /events`.
+- A lost live camera is reported offline and reopened every 3 s; a video file just ends.
+- **Two cameras = two pipelines:** copy `configs/config.yaml` to e.g. `configs/cam02.yaml`, change
+  `camera.id` (CAM02), `camera.source` and `seat_map.corners`, and run
+  `python run.py --config configs/cam02.yaml` in a second window.
 - The first `baseline.frames` frames per student are calibration (students must sit normally).
-- Majority vote (`configs/config.yaml` -> `temporal`): an alert fires when 80% of a student's last 20 frames show the same behavior, then a cooldown applies. One flickering frame does not break it.
+- Majority vote (`configs/config.yaml` -> `temporal`): an alert fires when 90% of a student's last 20 frames show the same behavior, then a cooldown applies. One flickering frame does not break it.
 - Alerts save an annotated image plus the 5 seconds before the alert to `evidence/`, and post to the API.
 
 ### 4. Evaluate on recorded test videos
