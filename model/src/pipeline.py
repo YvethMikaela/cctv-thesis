@@ -1,7 +1,7 @@
 """One place that runs the whole AI chain on a frame. run.py and eval.py both use it."""
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from src.classifier import load_classifier, predict_batch
 from src.evidence import ClipBuffer, save_evidence
@@ -74,6 +74,7 @@ class Pipeline:
 
             if not baseline.ready:
                 detections.append({"track_id": track_id, "box": person["box"],
+                                   "score": person.get("score"), "seat_id": self._seat_for(person),
                                    "head": "calibrating", "body": "calibrating"})
                 continue
 
@@ -98,7 +99,10 @@ class Pipeline:
         for (person, _), (head_label, head_confidence), (body_label, body_confidence) in zip(
                 ready, head_results, body_results):
             track_id = person["track_id"]
+            # Raw per-frame labels (after min_confidence, before the majority vote):
+            # the backend's temporal rules need these, not the voted alerts.
             detections.append({"track_id": track_id, "box": person["box"],
+                               "score": person.get("score"), "seat_id": self._seat_for(person),
                                "head": head_label, "body": body_label})
 
             for category, label, confidence, event_filter in (
@@ -125,8 +129,11 @@ class Pipeline:
         return " | ".join(f"{name} {total / self.frames_processed * 1000:.0f} ms"
                           for name, total in self.stage_totals.items())
 
+    def _seat_for(self, person):
+        return self.seat_mapper.seat_for_box(person["box"]) if self.seat_mapper else None
+
     def _make_event(self, frame, person, category, behavior, confidence, timestamp):
-        seat_id = self.seat_mapper.seat_for_box(person["box"]) if self.seat_mapper else None
+        seat_id = self._seat_for(person)
         evidence_path, clip_path = None, None
         if self.save_files:
             evidence_path = save_evidence(frame, person["box"], person["track_id"],
@@ -136,7 +143,7 @@ class Pipeline:
 
         return {
             "event_id": str(uuid.uuid4()),
-            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "video_time_s": round(timestamp, 2),
             "camera_id": self.camera_id,
             "track_id": person["track_id"],
