@@ -36,7 +36,8 @@ python -m pytest -q               # all tests should pass
    ```
 
    Interactive docs: `http://localhost:8000/docs`. Use `POST /auth/login`,
-   then the **Authorize** button with the token.
+   then the **Authorize** button: paste the token under **HTTPBearer**, and
+   the pipeline key under **APIKeyHeader** to try the pipeline endpoints.
 
    Real-time alerts for the app: `ws://<PC-IP>:8000/ws/alerts?token=<token>`
    (not shown in `/docs`; see section 10 of the API contract).

@@ -19,8 +19,12 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
-from fastapi import Depends, Header, HTTPException
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends, HTTPException
+from fastapi.security import (
+    APIKeyHeader,
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
+)
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -31,7 +35,10 @@ DEFAULT_TOKEN_TTL = 8 * 60 * 60
 PBKDF2_ITERATIONS = 200_000
 
 _fallback_secret = secrets.token_urlsafe(32)
-_bearer = HTTPBearer(auto_error=False)
+_bearer = HTTPBearer(auto_error=False, description="Professor token from POST /auth/login")
+# Declared as a security scheme so Swagger shows it in the Authorize popup
+_api_key = APIKeyHeader(name="X-API-Key", auto_error=False,
+                        description="AI pipeline service key (COMPROCTOR_PIPELINE_KEY)")
 
 
 # ---------- settings ----------
@@ -120,7 +127,7 @@ _UNAUTHORIZED = HTTPException(
 
 def require_professor(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    x_api_key: str | None = Header(default=None),
+    x_api_key: str | None = Depends(_api_key),
     db: Session = Depends(get_db),
 ) -> User:
     if creds is not None:
@@ -135,7 +142,7 @@ def require_professor(
 
 def require_pipeline(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    x_api_key: str | None = Header(default=None),
+    x_api_key: str | None = Depends(_api_key),
     db: Session = Depends(get_db),
 ) -> None:
     if pipeline_key() is None:
@@ -152,7 +159,7 @@ def require_pipeline(
 
 def require_any(
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    x_api_key: str | None = Header(default=None),
+    x_api_key: str | None = Depends(_api_key),
     db: Session = Depends(get_db),
 ) -> User | None:
     """Professor token or pipeline key. Returns the user, or None for the
