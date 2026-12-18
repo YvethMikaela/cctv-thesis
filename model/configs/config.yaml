@@ -15,7 +15,7 @@ baseline:
 
 temporal:
   window_frames: 20      # look at the last 20 frames of a student
-  vote_ratio: 0.9        # alert if 80% of them show the same behavior
+  vote_ratio: 0.9        # alert if 90% of them show the same behavior
   cooldown_frames: 90    # then wait this long before alerting the same student again
 
 evidence:
@@ -25,7 +25,10 @@ evidence:
   clip_fps: 15
 
 api:
-  url: http://localhost:8000/events
+  url: http://localhost:8000/events      # single-label alerts (POST /events)
+  base_url: http://localhost:8000        # backend root: /cameras, /sessions, /detections, evidence
+  batches_per_second: 5                  # POST /detections rate; below 2 the behavior rules break
+  # The pipeline key is NOT stored here: set COMPROCTOR_PIPELINE_KEY in the shell instead.
 
 seat_map:
   rows: 6
