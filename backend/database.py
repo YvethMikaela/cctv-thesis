@@ -45,6 +45,7 @@ _ADDED_COLUMNS = {
         "evidence_uploaded": "BOOLEAN NOT NULL DEFAULT 0",
         "evidence_deleted_at": "DATETIME",
         "external_id": "TEXT",
+        "seat_id": "TEXT",
     },
 }
 

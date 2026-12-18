@@ -112,6 +112,9 @@ class Incident(Base):
     )
     # Temporary per-camera tracker ID (no FK: Track is keyed per session+camera)
     track_id = Column(Integer, nullable=True)
+    # Seat from the pipeline's seat map for THIS camera, e.g. "R3-C4".
+    # Null when the camera has no seat map or the student is outside it.
+    seat_id = Column(String, nullable=True)
     behavior_type = Column(String, nullable=False)
     start_ts = Column(DateTime(timezone=True), default=to_utc, nullable=False)
     end_ts = Column(DateTime(timezone=True), nullable=True)

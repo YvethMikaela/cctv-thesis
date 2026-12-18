@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.5)
+# ComProctor — API Contract (Draft v0.6)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -6,12 +6,14 @@ This is the agreed format for every request and response between the AI
 pipeline, the FastAPI backend and the Flutter mobile app. The Flutter app can
 be built against the sample payloads here before the AI pipeline is finished.
 
-Scope reminders (from the adviser's review):
+Scope reminders (from the adviser's review, plus the team's decision to keep seat mapping):
 
 - Output is a **possible risk behavior**, never a confirmation of cheating.
   The professor decides: `Pending` → `Reviewed` or `Dismissed`.
-- **No seat mapping, no seat IDs, no exam timer.** Control flow is only
-  start/stop of a monitoring session.
+- **Seat mapping is kept** (team decision after the review). Each camera has
+  its own seat map, and incidents carry the seat it reports (e.g. `R3-C4`).
+  Seats from two cameras are **not merged**.
+- **No exam timer.** Control flow is only start/stop of a monitoring session.
 - Tracking IDs are **temporary and per camera**. The same `track_id` on two
   cameras is two different people as far as the system knows. Student counts
   are reported **per camera only** and are never summed.
@@ -289,6 +291,7 @@ the watchdog (section 4).
   "camera_id": 1,
   "camera_name": "Camera A",
   "track_id": 4,
+  "seat_id": "R3-C4",
   "behavior_type": "repeated_head_turning",
   "start_ts": "2026-12-06T08:01:10Z",
   "end_ts": "2026-12-06T08:01:19Z",
@@ -305,6 +308,9 @@ the watchdog (section 4).
 must not build a URL from it. If `has_evidence` is `true`, it loads the image
 from `GET /incidents/{id}/evidence` (section 9).
 
+`seat_id` is the seat from that camera's seat map (`R<row>-C<column>`), or
+`null` when the camera has no seat map or the student is outside it.
+
 ### `POST /incidents` ✅ (pipeline)
 
 ```json
@@ -312,6 +318,7 @@ from `GET /incidents/{id}/evidence` (section 9).
   "session_id": 7,
   "camera_id": 1,
   "track_id": 4,
+  "seat_id": "R3-C4",
   "behavior_type": "repeated_head_turning",
   "start_ts": "2026-12-06T08:01:10Z",
   "end_ts": null,
@@ -364,7 +371,7 @@ Only `Reviewed` or `Dismissed` are accepted. `reviewed_at` is set to now and
 
 Same filters as the list. Returns `text/csv` as
 `comproctor_incidents.csv` with the columns: Incident ID, Session ID,
-Camera ID, Camera Name, Track ID (temporary), Behavior Type, Start, End,
+Camera ID, Camera Name, Track ID (temporary), Seat ID, Behavior Type, Start, End,
 Review Status, Reviewed At, Evidence Path.
 
 ---
@@ -483,7 +490,7 @@ so the pipeline does not have to change its format.
   "video_time_s": 12.5,
   "camera_id": "CAM01",
   "track_id": 3,
-  "seat_id": null,
+  "seat_id": "R3-C4",
   "category": "head",
   "behavior": "head_left",
   "confidence": 0.873,
@@ -508,7 +515,7 @@ How each field is used:
 | `evidence_path` | the JPEG is **copied** into protected storage. Only the file name is used, looked up in `model/evidence/` (`COMPROCTOR_PIPELINE_EVIDENCE_DIR`), so no other file can be read |
 | `event_id` | stored; posting the same event again returns `action: "duplicate"` and makes no second incident |
 | `category`, `video_time_s` | accepted, not stored |
-| `seat_id` | accepted, **ignored** (no seat mapping, per the adviser) |
+| `seat_id` | stored on the incident (`R3-C4`, or `null`). If the first alert had none, a later alert of the same incident fills it in |
 | `confidence` | accepted, **ignored** (must not look like a probability of cheating) |
 | `clip_path` | accepted, not used (evidence is a single JPEG) |
 

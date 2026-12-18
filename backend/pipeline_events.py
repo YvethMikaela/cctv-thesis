@@ -14,14 +14,16 @@ This module translates that into the backend's own records:
 - session           -> the running monitoring session (none running: 409)
 - track_id          -> the per-camera track (created if new)
 - behavior          -> incident behavior_type, kept as the pipeline's label
+- seat_id           -> stored on the incident ("R3-C4"); seats come from each
+                       camera's own seat map, so the same seat ID on two
+                       cameras is not merged
 - timestamp         -> no timezone means the PC's local time (the pipeline
                        runs on the same PC), stored as UTC
 - evidence_path     -> the JPEG is copied into protected storage
 - event_id          -> stored, so a repeated post makes no second incident
 
-Dropped on purpose, per the adviser's review: seat_id (no seat mapping) and
-confidence (must not look like a probability of cheating). clip_path is not
-used: evidence is a single JPEG.
+Dropped on purpose: confidence (per the adviser, it must not look like a
+probability of cheating). clip_path is not used: evidence is a single JPEG.
 """
 import logging
 import os
@@ -32,6 +34,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from evidence import MAX_EVIDENCE_BYTES, is_jpeg
+from schemas import SeatId
 from timeutil import to_utc
 
 log = logging.getLogger("comproctor.pipeline_events")
@@ -55,10 +58,10 @@ class PipelineEvent(BaseModel):
     track_id: int = Field(ge=0)
     behavior: PipelineBehavior
     evidence_path: str | None = Field(default=None, max_length=500)
+    seat_id: SeatId | None = None   # e.g. "R3-C4"; null if no seat map
     # Accepted so the pipeline's payload validates, but not stored:
     category: str | None = None
     video_time_s: float | None = None
-    seat_id: str | None = None      # out of scope (no seat mapping)
     confidence: float | None = None  # not shown as a cheating probability
     clip_path: str | None = None    # evidence is a single JPEG
 

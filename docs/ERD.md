@@ -1,4 +1,4 @@
-# ComProctor — ERD / Database Schema (Draft v0.3)
+# ComProctor — ERD / Database Schema (Draft v0.4)
 
 Database: **SQLite** (single processing PC), accessed with SQLAlchemy.
 Evidence **images are files**, not database rows. The database stores only the
@@ -66,6 +66,7 @@ erDiagram
         int session_id FK
         int camera_id FK
         int track_id "matches tracks(session, camera, track_id)"
+        string seat_id "R3-C4, from that camera's seat map"
         string behavior_type
         datetime start_ts
         datetime end_ts
@@ -102,7 +103,7 @@ erDiagram
 | ended_at | DATETIME | UTC, null while running |
 | started_by | INTEGER FK → users.id | who pressed Start |
 
-No exam timer and no seat fields: a session is only started and stopped.
+No exam timer: a session is only started and stopped.
 
 ### `camera_status` ✅
 | Column | Type | Notes |
@@ -138,6 +139,7 @@ matching**. Per-camera counts are computed from this table.
 | session_id | INTEGER FK → monitoring_sessions.id | |
 | camera_id | INTEGER FK → camera_status.id | |
 | track_id | INTEGER | logical link to `tracks` through (session_id, camera_id, track_id) |
+| seat_id | TEXT | seat from that camera's seat map, e.g. `R3-C4`; null if none |
 | behavior_type | TEXT NOT NULL | `repeated_head_turning` / `sustained_lateral_leaning`, or the pipeline's alert label from `POST /events` (`head_left`, `lean`, …) |
 | start_ts / end_ts | DATETIME | event start and end; `end_ts` grows while the behavior continues |
 | review_status | TEXT NOT NULL | CHECK in (`Pending`, `Reviewed`, `Dismissed`), default `Pending` |
@@ -160,7 +162,8 @@ temporal rule was met and the professor must review it.
 | Independent tracking IDs per camera | `tracks` unique per (session, camera, track_id) |
 | Per-camera count, not a unique classroom count | Counts are queried per `camera_id` and never summed |
 | Possible risk behavior, professor decides | `review_status` defaults to `Pending`; only the app can set `Reviewed`/`Dismissed` |
-| No seat mapping or timer | No seat or timer columns anywhere |
+| No exam timer | No timer columns anywhere |
+| Seat mapping kept (team decision) | `incidents.seat_id` from each camera's own seat map; seats from two cameras are not merged |
 | Duplicate alerts / event start-end | One row per continuous event: `start_ts`/`end_ts`, a 30 s cooldown check before inserting |
 | Retention and deletion | `evidence_deleted_at` records when an image was purged; the incident row is kept |
 | Limited access to images | Only a logged-in professor can fetch an image; `reviewed_by` records who reviewed |

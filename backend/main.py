@@ -447,6 +447,7 @@ def create_incident(
         session_id=request.session_id,
         camera_id=request.camera_id,
         track_id=request.track_id,
+        seat_id=request.seat_id,
         behavior_type=request.behavior_type,
         start_ts=to_utc(request.start_ts),
         end_ts=to_utc(request.end_ts) if request.end_ts else None,
@@ -488,13 +489,14 @@ def export_incidents(
     writer = csv.writer(output)
     writer.writerow([
         "Incident ID", "Session ID", "Camera ID", "Camera Name",
-        "Track ID (temporary)", "Behavior Type", "Start", "End",
+        "Track ID (temporary)", "Seat ID", "Behavior Type", "Start", "End",
         "Review Status", "Reviewed At", "Evidence Path",
     ])
     for i in incidents:
         writer.writerow([
             i.id, i.session_id, i.camera_id, i.camera_name,
             "" if i.track_id is None else i.track_id,
+            i.seat_id or "",
             i.behavior_type,
             to_utc(i.start_ts).isoformat() if i.start_ts else "",
             to_utc(i.end_ts).isoformat() if i.end_ts else "",
@@ -649,10 +651,13 @@ def receive_pipeline_event(
         incident, action = last, "extended"
         if incident.end_ts is None or ts > to_utc(incident.end_ts):
             incident.end_ts = ts
+        if incident.seat_id is None and event.seat_id:
+            incident.seat_id = event.seat_id
     else:
         incident = Incident(
             session_id=session.id, camera_id=camera.id,
-            track_id=event.track_id, behavior_type=event.behavior,
+            track_id=event.track_id, seat_id=event.seat_id,
+            behavior_type=event.behavior,
             start_ts=ts, end_ts=ts, review_status="Pending",
             external_id=event.event_id,
         )

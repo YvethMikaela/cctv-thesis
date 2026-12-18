@@ -23,6 +23,11 @@ PoseLabel = Literal[
 ]
 
 
+# Seat label from the pipeline's seat map, e.g. "R3-C4" (row 3, column 4).
+SeatId = Annotated[str, Field(min_length=1, max_length=20,
+                              pattern=r"^[A-Za-z0-9-]+$")]
+
+
 # SQLite returns naive datetimes. In API responses always send aware UTC
 # (e.g. 2026-12-06T08:01:13Z) so the mobile app never guesses the timezone.
 UTCDatetime = Annotated[datetime, AfterValidator(to_utc)]
@@ -165,6 +170,7 @@ class IncidentCreate(Strict):
     session_id: int = Field(gt=0)
     camera_id: int = Field(gt=0)
     track_id: int | None = Field(default=None, ge=0)
+    seat_id: SeatId | None = None
     behavior_type: BehaviorType
     start_ts: datetime | None = None
     end_ts: datetime | None = None
@@ -195,6 +201,7 @@ class IncidentOut(BaseModel):
     camera_id: int
     camera_name: str
     track_id: int | None
+    seat_id: str | None = None
     behavior_type: str
     start_ts: UTCDatetime
     end_ts: UTCDatetime | None

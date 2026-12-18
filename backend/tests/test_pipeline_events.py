@@ -63,16 +63,38 @@ def test_creates_incident_camera_and_track(running):
     assert inc["camera_name"] == "CAM01"
     assert inc["track_id"] == 3
     assert inc["review_status"] == "Pending"
-    # dropped on purpose
-    assert "seat_id" not in inc and "confidence" not in inc
+    assert inc["seat_id"] is None  # this camera has no seat map
+    assert "confidence" not in inc  # dropped on purpose
 
     counts = c.get(f"/sessions/{running['s']}/counts").json()
     assert counts[0]["total_tracks_seen"] == 1
 
 
-def test_seat_id_and_confidence_are_accepted_but_ignored(running):
-    r = post(running["client"], seat_id="R3-C4", confidence=0.99)
-    assert r.status_code == 200
+def test_seat_id_is_stored_and_confidence_is_ignored(running):
+    c = running["client"]
+    ack = post(c, seat_id="R3-C4", confidence=0.99).json()
+    inc = c.get(f"/incidents/{ack['incident_id']}").json()
+    assert inc["seat_id"] == "R3-C4"
+    assert "confidence" not in inc
+    row = c.get("/incidents/export").text.splitlines()
+    assert "Seat ID" in row[0] and "R3-C4" in row[1]
+
+
+def test_seat_is_filled_in_when_a_later_alert_has_it(running):
+    c = running["client"]
+    t0 = datetime.now() - timedelta(minutes=5)
+    a = post(c, timestamp=t0.isoformat(timespec="seconds")).json()
+    b = post(c, timestamp=(t0 + timedelta(seconds=5)).isoformat(timespec="seconds"),
+             seat_id="R1-C2").json()
+    assert b["incident_id"] == a["incident_id"]
+    assert c.get(f"/incidents/{a['incident_id']}").json()["seat_id"] == "R1-C2"
+
+
+def test_same_seat_on_two_cameras_stays_two_incidents(running):
+    c = running["client"]
+    a = post(c, camera_id="CAM01", seat_id="R2-C2").json()
+    b = post(c, camera_id="CAM02", seat_id="R2-C2").json()
+    assert a["incident_id"] != b["incident_id"]
 
 
 def test_same_event_twice_is_one_incident(running):
@@ -121,6 +143,7 @@ def test_rejected_without_running_session(client):
 @pytest.mark.parametrize("bad", [
     {"behavior": "normal"}, {"behavior": "cheating"},
     {"camera_id": "  "}, {"track_id": -1}, {"timestamp": "yesterday"},
+    {"seat_id": "R3 C4; drop"}, {"seat_id": "x" * 21},
 ])
 def test_validation(running, bad):
     assert post(running["client"], **bad).status_code == 422
