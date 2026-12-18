@@ -1,6 +1,10 @@
-# ComProctor — API Contract (Draft v0.7)
+# ComProctor — API Contract (Draft v0.8)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
+
+Handoff notes: [`CHECKLIST_LOREN.md`](CHECKLIST_LOREN.md) (AI pipeline) ·
+[`GUIDE_ANDREI.md`](GUIDE_ANDREI.md) (Flutter app) ·
+[`backend_client_example.py`](backend_client_example.py) (tested pipeline client)
 
 This is the agreed format for every request and response between the AI
 pipeline, the FastAPI backend and the Flutter mobile app. The Flutter app can
@@ -607,7 +611,7 @@ Limits of this route compared with `/detections` + `/incidents`:
 ## 13. Open items to agree on as a team
 
 1. Final `behavior_type` names (must match the pipeline exactly).
-2. How often the pipeline sends `/detections` (proposed: 1–2 per second per camera).
+2. How often the pipeline sends `/detections`: about 5 per second per camera (section 6), to be checked on the processing PC with two cameras.
 3. Evidence retention period (default is 30 days for now), and who besides the professor may view images.
 4. Whether short evidence clips are needed or a single image is enough.
 5. Token lifetime (proposed: 8 hours, about one exam day).
