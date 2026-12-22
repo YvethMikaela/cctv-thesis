@@ -239,7 +239,9 @@ class IncidentExtend(BaseModel):
 
 
 class IncidentReviewUpdate(BaseModel):
-    review_status: Literal["Reviewed", "Dismissed"]
+    # "Pending" undoes an earlier decision: reviewed_at and reviewed_by are
+    # cleared, the note is kept.
+    review_status: ReviewStatus
     # The professor's own note. Leave the field out to keep the saved note;
     # send "" or null to clear it.
     review_note: str | None = Field(default=None, max_length=2000)

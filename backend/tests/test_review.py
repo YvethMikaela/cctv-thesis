@@ -78,3 +78,38 @@ def test_note_is_sent_to_the_app_over_websocket(setup, incident, prof_headers):
     assert msg["type"] == "incident.updated"
     assert msg["data"]["review_note"] == "OK"
 
+
+
+# ---------- R2: back to Pending ----------
+
+def test_pending_reviewed_pending_round_trip(setup, incident):
+    r = review(setup, incident, review_status="Reviewed", review_note="Checked.")
+    assert r.json()["reviewed_by"] is not None
+    r = review(setup, incident, review_status="Pending")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["review_status"] == "Pending"
+    assert body["reviewed_at"] is None and body["reviewed_by"] is None
+    assert body["review_note"] == "Checked."          # the note is kept
+    r = review(setup, incident, review_status="Dismissed")
+    assert r.json()["review_status"] == "Dismissed"
+    assert r.json()["reviewed_at"] is not None
+
+
+def test_pending_can_also_change_the_note(setup, incident):
+    review(setup, incident, review_status="Dismissed", review_note="Old")
+    r = review(setup, incident, review_status="Pending", review_note="")
+    assert r.json()["review_note"] is None
+
+
+def test_pending_incident_shows_in_the_pending_filter_again(setup, incident):
+    c = setup["client"]
+    review(setup, incident, review_status="Dismissed")
+    assert c.get("/incidents?review_status=Pending").json() == []
+    review(setup, incident, review_status="Pending")
+    assert [i["id"] for i in c.get("/incidents?review_status=Pending").json()] == [incident]
+
+
+@pytest.mark.parametrize("bad", ["pending", "Cheating", "", None, 1])
+def test_other_status_values_are_rejected(setup, incident, bad):
+    assert review(setup, incident, review_status=bad).status_code == 422

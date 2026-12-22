@@ -429,8 +429,13 @@ A single incident object, or `404`.
 { "review_status": "Dismissed", "review_note": "Student was stretching." }
 ```
 
-Only `Reviewed` or `Dismissed` are accepted. `reviewed_at` is set to now and
+`review_status` is `Reviewed`, `Dismissed` or `Pending` (any other value →
+`422`). For `Reviewed` and `Dismissed`, `reviewed_at` is set to now and
 `reviewed_by` to the logged-in professor's user ID.
+
+`Pending` **undoes** an earlier decision: `reviewed_at` and `reviewed_by`
+become `null` and the incident appears under `review_status=Pending` again.
+The note is kept unless the same request changes it.
 
 `review_note` is optional, the professor's own text (at most 2000
 characters, spaces at the ends removed):

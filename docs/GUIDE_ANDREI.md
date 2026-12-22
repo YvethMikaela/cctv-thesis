@@ -184,7 +184,8 @@ These come from the adviser's review; please keep the exact meaning.
   show "cheating", "cheater", "guilty" or a percentage. There is no
   confidence or probability field on purpose.
 - **Review status:** new incidents are always `Pending`. The professor chooses
-  `Reviewed` or `Dismissed`. The app cannot set it back to `Pending`.
+  `Reviewed` or `Dismissed`, and can undo it by setting `Pending` again
+  (`reviewed_at` and `reviewed_by` become `null`; the note is kept).
 - **Track ID** is temporary and per camera. Label it "Track 4 (temporary)" and
   never as a student's name or ID. Track 4 on Camera A and Track 4 on Camera B
   are different people.

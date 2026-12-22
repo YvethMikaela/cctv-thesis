@@ -40,3 +40,25 @@ use `docs/API_CONTRACT.md` as the reference.
 - `reviewed_at` (UTC ISO 8601 with `Z`) was already there and is set on every review.
 - CSV export (`GET /incidents/export`) has a new last column, **Review Note**.
 - Existing databases get the new column automatically on server start.
+
+## R2. Back to Pending ✅
+
+`PUT /incidents/{incident_id}/review` now also accepts `"Pending"`, so a
+professor can undo a decision.
+
+```json
+// request
+{ "review_status": "Pending" }
+
+// 200 response
+{ "id": 42, "review_status": "Pending",
+  "reviewed_at": null, "reviewed_by": null,
+  "review_note": "Student was stretching.", ... }
+```
+
+- Setting `Pending` clears `reviewed_at` and `reviewed_by`.
+- **The note is kept** (your question 3). The professor's earlier reasoning is
+  not lost; send `"review_note": ""` in the same request to clear it too.
+- Accepted values are exactly `Pending`, `Reviewed`, `Dismissed`. Anything
+  else (`"pending"`, `""`, `null`, …) → `422`.
+- The app gets `incident.updated` over the WebSocket, as for any review.
