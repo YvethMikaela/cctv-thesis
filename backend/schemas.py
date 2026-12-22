@@ -21,6 +21,17 @@ PoseLabel = Literal[
     "head_left", "head_right", "head_behind", "head_forward_peek",
     "arm_extended", "lean", "normal",
 ]
+# The AI pipeline's two classifiers, sent separately (instead of pose_label)
+# so a student can turn their head and lean in the same frame.
+HeadLabel = Literal[
+    "head_left", "head_right", "head_behind", "head_forward_peek", "normal",
+]
+BodyLabel = Literal["lean", "arm_extended", "normal"]
+
+
+# Seat label from the pipeline's seat map, e.g. "R3-C4" (row 3, column 4).
+SeatId = Annotated[str, Field(min_length=1, max_length=20,
+                              pattern=r"^[A-Za-z0-9-]+$")]
 
 
 # SQLite returns naive datetimes. In API responses always send aware UTC
@@ -30,6 +41,28 @@ UTCDatetime = Annotated[datetime, AfterValidator(to_utc)]
 
 class Strict(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
+
+
+# ---------- Auth ----------
+
+class LoginRequest(Strict):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    username: str
+    full_name: str | None
+    role: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    user: UserOut
 
 
 # ---------- Sessions / cameras ----------
@@ -45,6 +78,7 @@ class SessionOut(BaseModel):
     status: str
     started_at: UTCDatetime | None
     ended_at: UTCDatetime | None
+    started_by: int | None = None
 
 
 class CameraCreate(Strict):
@@ -82,12 +116,32 @@ class BBox(BaseModel):
 class TrackObservation(BaseModel):
     track_id: int = Field(ge=0)  # temporary, unique per camera only
     bbox: BBox
-    person_confidence: float = Field(ge=0, le=1)  # YOLO person score only
+    # YOLO person score only. Optional: not used by the rules or counts.
+    person_confidence: float | None = Field(default=None, ge=0, le=1)
     # Per-frame pose output from the AI pipeline. All optional: None means
     # "not reliable / not available" and must never be treated as suspicious.
+    # Send EITHER pose_label (one label) OR head_label + body_label.
     pose_label: PoseLabel | None = None
+    head_label: HeadLabel | None = None
+    body_label: BodyLabel | None = None
     head_yaw: float | None = Field(default=None, ge=-180, le=180)  # degrees
     torso_tilt: float | None = Field(default=None, ge=-90, le=90)  # degrees
+    seat_id: SeatId | None = None  # from this camera's seat map, e.g. "R3-C4"
+
+    @model_validator(mode="after")
+    def one_label_style(self):
+        if self.pose_label is not None and (
+            self.head_label is not None or self.body_label is not None
+        ):
+            raise ValueError(
+                "send either pose_label or head_label/body_label, not both")
+        return self
+
+    def labels(self) -> tuple[str, ...]:
+        """Every label reported for this student in this frame."""
+        return tuple(label for label in
+                     (self.pose_label, self.head_label, self.body_label)
+                     if label is not None)
 
 
 class DetectionBatch(BaseModel):
@@ -106,9 +160,31 @@ class DetectionBatch(BaseModel):
         return self
 
 
+class RuleIncident(BaseModel):
+    """An incident the behavior rules created or extended from this batch.
+    The pipeline uploads the evidence frame for "created" ones."""
+    incident_id: int
+    track_id: int
+    behavior_type: str
+    action: Literal["created", "extended"]
+
+
 class DetectionAck(BaseModel):
     received: int
     new_tracks: int
+    incidents: list[RuleIncident] = []
+
+
+class RulesOut(BaseModel):
+    """The thresholds the server is using right now."""
+    turn_labels: list[str]
+    min_turn_seconds: float
+    turn_repetitions: int
+    turn_window_seconds: float
+    lean_label: str
+    min_lean_seconds: float
+    gap_tolerance_seconds: float
+    incident_cooldown_seconds: float
 
 
 class CameraCount(BaseModel):
@@ -142,6 +218,7 @@ class IncidentCreate(Strict):
     session_id: int = Field(gt=0)
     camera_id: int = Field(gt=0)
     track_id: int | None = Field(default=None, ge=0)
+    seat_id: SeatId | None = None
     behavior_type: BehaviorType
     start_ts: datetime | None = None
     end_ts: datetime | None = None
@@ -172,9 +249,20 @@ class IncidentOut(BaseModel):
     camera_id: int
     camera_name: str
     track_id: int | None
+    seat_id: str | None = None
     behavior_type: str
     start_ts: UTCDatetime
     end_ts: UTCDatetime | None
     review_status: ReviewStatus
     reviewed_at: UTCDatetime | None
+    reviewed_by: int | None = None
     evidence_path: str | None
+    # True only if the image is stored and not yet purged. The app fetches it
+    # from GET /incidents/{id}/evidence, never from evidence_path directly.
+    has_evidence: bool = False
+    evidence_deleted_at: UTCDatetime | None = None
+
+
+class PurgeResult(BaseModel):
+    deleted: int
+    retention_days: int
