@@ -47,6 +47,7 @@ _ADDED_COLUMNS = {
         "evidence_deleted_at": "DATETIME",
         "external_id": "TEXT",
         "seat_id": "TEXT",
+        "review_note": "TEXT",
     },
 }
 

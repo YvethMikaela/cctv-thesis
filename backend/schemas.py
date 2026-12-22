@@ -240,6 +240,9 @@ class IncidentExtend(BaseModel):
 
 class IncidentReviewUpdate(BaseModel):
     review_status: Literal["Reviewed", "Dismissed"]
+    # The professor's own note. Leave the field out to keep the saved note;
+    # send "" or null to clear it.
+    review_note: str | None = Field(default=None, max_length=2000)
 
 
 class IncidentOut(BaseModel):
@@ -256,6 +259,7 @@ class IncidentOut(BaseModel):
     review_status: ReviewStatus
     reviewed_at: UTCDatetime | None
     reviewed_by: int | None = None
+    review_note: str | None = None
     evidence_path: str | None
     # True only if the image is stored and not yet purged. The app fetches it
     # from GET /incidents/{id}/evidence, never from evidence_path directly.

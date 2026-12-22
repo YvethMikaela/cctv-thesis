@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.9)
+# ComProctor — API Contract (Draft v0.10)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -362,6 +362,7 @@ The thresholds in use right now:
   "review_status": "Pending",
   "reviewed_at": null,
   "reviewed_by": null,
+  "review_note": null,
   "evidence_path": "session7/camera1/track4_repeated_head_turning_1796457670.jpg",
   "has_evidence": true,
   "evidence_deleted_at": null
@@ -425,18 +426,27 @@ A single incident object, or `404`.
 ### `PUT /incidents/{incident_id}/review` ✅ (app)
 
 ```json
-{ "review_status": "Dismissed" }
+{ "review_status": "Dismissed", "review_note": "Student was stretching." }
 ```
 
 Only `Reviewed` or `Dismissed` are accepted. `reviewed_at` is set to now and
 `reviewed_by` to the logged-in professor's user ID.
+
+`review_note` is optional, the professor's own text (at most 2000
+characters, spaces at the ends removed):
+
+| Sent | Result |
+|---|---|
+| field left out | the saved note is kept |
+| text | saved as the note |
+| `""`, only spaces, or `null` | the note is cleared (`null`) |
 
 ### `GET /incidents/export` ✅ (app)
 
 Same filters as the list. Returns `text/csv` as
 `comproctor_incidents.csv` with the columns: Incident ID, Session ID,
 Camera ID, Camera Name, Track ID (temporary), Seat ID, Behavior Type, Start, End,
-Review Status, Reviewed At, Evidence Path.
+Review Status, Reviewed At, Evidence Path, Review Note.
 
 ---
 

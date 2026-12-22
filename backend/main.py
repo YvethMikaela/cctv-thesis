@@ -544,7 +544,7 @@ def export_incidents(
     writer.writerow([
         "Incident ID", "Session ID", "Camera ID", "Camera Name",
         "Track ID (temporary)", "Seat ID", "Behavior Type", "Start", "End",
-        "Review Status", "Reviewed At", "Evidence Path",
+        "Review Status", "Reviewed At", "Evidence Path", "Review Note",
     ])
     for i in incidents:
         writer.writerow([
@@ -557,6 +557,7 @@ def export_incidents(
             i.review_status,
             to_utc(i.reviewed_at).isoformat() if i.reviewed_at else "",
             i.evidence_path or "",
+            i.review_note or "",
         ])
 
     return StreamingResponse(
@@ -620,6 +621,9 @@ def review_incident(
     incident.review_status = request.review_status
     incident.reviewed_at = to_utc()
     incident.reviewed_by = user.id
+    if "review_note" in request.model_fields_set:
+        note = (request.review_note or "").strip()
+        incident.review_note = note or None
     db.commit()
     db.refresh(incident)
     publish("incident.updated", IncidentOut.model_validate(incident))
