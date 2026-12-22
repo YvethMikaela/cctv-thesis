@@ -336,6 +336,7 @@ def ingest_detections(
     camera.status = "online"
     camera.last_seen = to_utc()
     camera.last_heartbeat = camera.last_seen
+    camera.last_frame_at = camera.last_seen
 
     # Behavior rules: feed each student's label; rule hits become incidents
     rule_results = []  # (incident, action)

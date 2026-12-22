@@ -55,6 +55,10 @@ class CameraStatus(Base):
     # Alerts from POST /events do not count. The watchdog only watches
     # cameras that have sent at least one heartbeat.
     last_heartbeat = Column(DateTime(timezone=True), nullable=True)
+    # When the server last received a frame batch (POST /detections) from
+    # this camera. Status reports do not change it, so the app can tell when
+    # frames stop arriving.
+    last_frame_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class Track(Base):

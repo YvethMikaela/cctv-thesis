@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.10)
+# ComProctor — API Contract (Draft v0.11)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -151,10 +151,22 @@ token is still valid when it opens.
 
 ```json
 [
-  { "id": 1, "camera_name": "Camera A", "status": "online",  "last_seen": "2026-12-06T08:01:13Z" },
-  { "id": 2, "camera_name": "Camera B", "status": "offline", "last_seen": "2026-12-06T07:59:40Z" }
+  { "id": 1, "camera_name": "Camera A", "status": "online",  "last_seen": "2026-12-06T08:01:13Z",
+    "last_frame_at": "2026-12-06T08:01:13Z" },
+  { "id": 2, "camera_name": "Camera B", "status": "offline", "last_seen": "2026-12-06T07:59:40Z",
+    "last_frame_at": "2026-12-06T07:59:21Z" }
 ]
 ```
+
+- `last_seen`: when the backend last heard from the camera (frames, status
+  reports, registration).
+- `last_frame_at`: when the backend last received a frame batch
+  (`POST /detections`) from it, or `null` if never. Status reports do not move
+  it. While a session runs it advances about 5 times per second; if it stops
+  advancing, the camera's frames have stopped, even before the watchdog marks
+  the camera `offline` (section 4, after 15 s). The app can poll
+  `GET /cameras` to show this; the WebSocket only sends `camera.status` when
+  `status` changes.
 
 ### `POST /cameras` ✅ (pipeline, at startup)
 
@@ -255,7 +267,7 @@ session must be `running` (`409` otherwise).
 |---|---|
 | `tracks` | 0 to 200 items, no duplicate `track_id` in one frame |
 | `bbox` | pixels, `x2 > x1`, `y2 > y1` |
-| `person_confidence` | optional; 0 to 1, YOLO person score only. Not used by the rules or counts |
+| `person_confidence` | optional; 0 to 1, YOLO person score only. Also accepted under the name `score` (what `model/src/backend_client.py` sends). Not used by the rules or counts, and never shown in incidents |
 | `head_label`, `body_label` | optional; the pipeline's two classifiers, sent as they are. A student can turn and lean in the same frame, and both rules see it |
 | `pose_label` | optional; one label instead of `head_label`/`body_label` (used by `simulate_pipeline.py`). Sending both styles in one track → `422` |
 | labels, `head_yaw`, `torso_tilt` | `null` means "not reliable", never "suspicious". Yaw −180…180°, tilt −90…90°. An unknown label → `422` for the whole batch |

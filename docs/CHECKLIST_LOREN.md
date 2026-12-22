@@ -1,6 +1,6 @@
 # Checklist: AI pipeline (`model/`) → backend
 
-For: Loren (Member 1) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.10
+For: Loren (Member 1) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.11
 
 The backend accepts what `model/` sends today (`POST /events`). The items below
 connect the pipeline to the parts of the system that the adviser asked for:

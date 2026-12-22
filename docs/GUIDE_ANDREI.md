@@ -1,6 +1,6 @@
 # Guide: Flutter app → backend
 
-For: Andrei (Member 3) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.10
+For: Andrei (Member 3) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.11
 
 Every endpoint the app needs is built and tested. The full request and
 response shapes are in [`API_CONTRACT.md`](API_CONTRACT.md); this guide says

@@ -45,6 +45,7 @@ erDiagram
         string status "online | offline"
         datetime last_seen
         datetime last_heartbeat
+        datetime last_frame_at
     }
 
     TRACKS {
@@ -115,6 +116,7 @@ No exam timer: a session is only started and stopped.
 | status | TEXT NOT NULL | `online` / `offline` |
 | last_seen | DATETIME | last time anything arrived from this camera (status, detections or an alert) |
 | last_heartbeat | DATETIME | last detections or status report; alerts do not count. The watchdog only watches cameras that have one |
+| last_frame_at | DATETIME | last frame batch (`POST /detections`); status reports do not change it |
 
 ### `tracks` ✅ — temporary per-camera tracker IDs
 | Column | Type | Notes |

@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -96,6 +97,10 @@ class CameraOut(BaseModel):
     camera_name: str
     status: str
     last_seen: UTCDatetime | None
+    # Last frame batch received from this camera (POST /detections). Stops
+    # moving when the camera's frames stop, even before the watchdog marks
+    # it offline.
+    last_frame_at: UTCDatetime | None = None
 
 
 # ---------- Tracking ingestion ----------
@@ -117,7 +122,10 @@ class TrackObservation(BaseModel):
     track_id: int = Field(ge=0)  # temporary, unique per camera only
     bbox: BBox
     # YOLO person score only. Optional: not used by the rules or counts.
-    person_confidence: float | None = Field(default=None, ge=0, le=1)
+    # Also accepted as "score", the name model/src/backend_client.py uses.
+    person_confidence: float | None = Field(
+        default=None, ge=0, le=1,
+        validation_alias=AliasChoices("person_confidence", "score"))
     # Per-frame pose output from the AI pipeline. All optional: None means
     # "not reliable / not available" and must never be treated as suspicious.
     # Send EITHER pose_label (one label) OR head_label + body_label.
