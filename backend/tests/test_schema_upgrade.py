@@ -29,14 +29,14 @@ def test_old_database_gets_new_columns(tmp_path):
 
     cols = {c["name"] for c in inspect(engine).get_columns("incidents")}
     assert {"reviewed_by", "evidence_uploaded", "evidence_deleted_at",
-            "external_id", "seat_id"} <= cols
+            "external_id", "seat_id", "review_note"} <= cols
     indexes = {i["name"] for i in inspect(engine).get_indexes("incidents")}
     assert "ix_incidents_external_id" in indexes
     cols = {c["name"] for c in inspect(engine).get_columns("monitoring_sessions")}
     assert "started_by" in cols
     assert "users" in inspect(engine).get_table_names()
     cols = {c["name"] for c in inspect(engine).get_columns("camera_status")}
-    assert "last_heartbeat" in cols
+    assert {"last_heartbeat", "last_frame_at"} <= cols
     with engine.connect() as conn:
         assert conn.exec_driver_sql(
             "SELECT evidence_uploaded FROM incidents").scalar() == 0

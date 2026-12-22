@@ -1,6 +1,6 @@
 # Guide: Flutter app → backend
 
-For: Andrei (Member 3) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.9
+For: Andrei (Member 3) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.11
 
 Every endpoint the app needs is built and tested. The full request and
 response shapes are in [`API_CONTRACT.md`](API_CONTRACT.md); this guide says
@@ -184,7 +184,8 @@ These come from the adviser's review; please keep the exact meaning.
   show "cheating", "cheater", "guilty" or a percentage. There is no
   confidence or probability field on purpose.
 - **Review status:** new incidents are always `Pending`. The professor chooses
-  `Reviewed` or `Dismissed`. The app cannot set it back to `Pending`.
+  `Reviewed` or `Dismissed`, and can undo it by setting `Pending` again
+  (`reviewed_at` and `reviewed_by` become `null`; the note is kept).
 - **Track ID** is temporary and per camera. Label it "Track 4 (temporary)" and
   never as a student's name or ID. Track 4 on Camera A and Track 4 on Camera B
   are different people.

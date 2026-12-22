@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.9)
+# ComProctor — API Contract (Draft v0.11)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -151,10 +151,22 @@ token is still valid when it opens.
 
 ```json
 [
-  { "id": 1, "camera_name": "Camera A", "status": "online",  "last_seen": "2026-12-06T08:01:13Z" },
-  { "id": 2, "camera_name": "Camera B", "status": "offline", "last_seen": "2026-12-06T07:59:40Z" }
+  { "id": 1, "camera_name": "Camera A", "status": "online",  "last_seen": "2026-12-06T08:01:13Z",
+    "last_frame_at": "2026-12-06T08:01:13Z" },
+  { "id": 2, "camera_name": "Camera B", "status": "offline", "last_seen": "2026-12-06T07:59:40Z",
+    "last_frame_at": "2026-12-06T07:59:21Z" }
 ]
 ```
+
+- `last_seen`: when the backend last heard from the camera (frames, status
+  reports, registration).
+- `last_frame_at`: when the backend last received a frame batch
+  (`POST /detections`) from it, or `null` if never. Status reports do not move
+  it. While a session runs it advances about 5 times per second; if it stops
+  advancing, the camera's frames have stopped, even before the watchdog marks
+  the camera `offline` (section 4, after 15 s). The app can poll
+  `GET /cameras` to show this; the WebSocket only sends `camera.status` when
+  `status` changes.
 
 ### `POST /cameras` ✅ (pipeline, at startup)
 
@@ -255,7 +267,7 @@ session must be `running` (`409` otherwise).
 |---|---|
 | `tracks` | 0 to 200 items, no duplicate `track_id` in one frame |
 | `bbox` | pixels, `x2 > x1`, `y2 > y1` |
-| `person_confidence` | optional; 0 to 1, YOLO person score only. Not used by the rules or counts |
+| `person_confidence` | optional; 0 to 1, YOLO person score only. Also accepted under the name `score` (what `model/src/backend_client.py` sends). Not used by the rules or counts, and never shown in incidents |
 | `head_label`, `body_label` | optional; the pipeline's two classifiers, sent as they are. A student can turn and lean in the same frame, and both rules see it |
 | `pose_label` | optional; one label instead of `head_label`/`body_label` (used by `simulate_pipeline.py`). Sending both styles in one track → `422` |
 | labels, `head_yaw`, `torso_tilt` | `null` means "not reliable", never "suspicious". Yaw −180…180°, tilt −90…90°. An unknown label → `422` for the whole batch |
@@ -362,6 +374,7 @@ The thresholds in use right now:
   "review_status": "Pending",
   "reviewed_at": null,
   "reviewed_by": null,
+  "review_note": null,
   "evidence_path": "session7/camera1/track4_repeated_head_turning_1796457670.jpg",
   "has_evidence": true,
   "evidence_deleted_at": null
@@ -425,18 +438,32 @@ A single incident object, or `404`.
 ### `PUT /incidents/{incident_id}/review` ✅ (app)
 
 ```json
-{ "review_status": "Dismissed" }
+{ "review_status": "Dismissed", "review_note": "Student was stretching." }
 ```
 
-Only `Reviewed` or `Dismissed` are accepted. `reviewed_at` is set to now and
+`review_status` is `Reviewed`, `Dismissed` or `Pending` (any other value →
+`422`). For `Reviewed` and `Dismissed`, `reviewed_at` is set to now and
 `reviewed_by` to the logged-in professor's user ID.
+
+`Pending` **undoes** an earlier decision: `reviewed_at` and `reviewed_by`
+become `null` and the incident appears under `review_status=Pending` again.
+The note is kept unless the same request changes it.
+
+`review_note` is optional, the professor's own text (at most 2000
+characters, spaces at the ends removed):
+
+| Sent | Result |
+|---|---|
+| field left out | the saved note is kept |
+| text | saved as the note |
+| `""`, only spaces, or `null` | the note is cleared (`null`) |
 
 ### `GET /incidents/export` ✅ (app)
 
 Same filters as the list. Returns `text/csv` as
 `comproctor_incidents.csv` with the columns: Incident ID, Session ID,
 Camera ID, Camera Name, Track ID (temporary), Seat ID, Behavior Type, Start, End,
-Review Status, Reviewed At, Evidence Path.
+Review Status, Reviewed At, Evidence Path, Review Note.
 
 ---
 

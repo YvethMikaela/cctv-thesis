@@ -39,7 +39,7 @@ def get_db():
 # never alters existing ones, so an old comproctor.db gets them added here.
 _ADDED_COLUMNS = {
     "monitoring_sessions": {"started_by": "INTEGER REFERENCES users(id)"},
-    "camera_status": {"last_heartbeat": "DATETIME"},
+    "camera_status": {"last_heartbeat": "DATETIME", "last_frame_at": "DATETIME"},
     "tracks": {"last_seat_id": "TEXT"},
     "incidents": {
         "reviewed_by": "INTEGER REFERENCES users(id)",
@@ -47,6 +47,7 @@ _ADDED_COLUMNS = {
         "evidence_deleted_at": "DATETIME",
         "external_id": "TEXT",
         "seat_id": "TEXT",
+        "review_note": "TEXT",
     },
 }
 

@@ -45,6 +45,7 @@ erDiagram
         string status "online | offline"
         datetime last_seen
         datetime last_heartbeat
+        datetime last_frame_at
     }
 
     TRACKS {
@@ -74,6 +75,7 @@ erDiagram
         string review_status "Pending | Reviewed | Dismissed"
         datetime reviewed_at
         int reviewed_by FK "users.id"
+        text review_note
         string evidence_path "relative path in protected storage"
         bool evidence_uploaded
         datetime evidence_deleted_at "retention purge"
@@ -114,6 +116,7 @@ No exam timer: a session is only started and stopped.
 | status | TEXT NOT NULL | `online` / `offline` |
 | last_seen | DATETIME | last time anything arrived from this camera (status, detections or an alert) |
 | last_heartbeat | DATETIME | last detections or status report; alerts do not count. The watchdog only watches cameras that have one |
+| last_frame_at | DATETIME | last frame batch (`POST /detections`); status reports do not change it |
 
 ### `tracks` ✅ — temporary per-camera tracker IDs
 | Column | Type | Notes |
@@ -147,6 +150,7 @@ matching**. Per-camera counts are computed from this table.
 | review_status | TEXT NOT NULL | CHECK in (`Pending`, `Reviewed`, `Dismissed`), default `Pending` |
 | reviewed_at | DATETIME | set when the professor reviews |
 | reviewed_by | INTEGER FK → users.id | which professor reviewed |
+| review_note | TEXT | professor's note on the review, ≤ 2000 characters, may be null |
 | evidence_path | TEXT | relative path, e.g. `session7/camera1/track4_repeated_head_turning_1796457670.jpg` |
 | evidence_uploaded | BOOLEAN NOT NULL | `true` once the image file is actually stored |
 | evidence_deleted_at | DATETIME | set when the image is removed under the retention policy |

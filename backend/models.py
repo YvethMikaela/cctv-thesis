@@ -9,6 +9,7 @@ from sqlalchemy import (
     Integer,
     JSON,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
@@ -54,6 +55,10 @@ class CameraStatus(Base):
     # Alerts from POST /events do not count. The watchdog only watches
     # cameras that have sent at least one heartbeat.
     last_heartbeat = Column(DateTime(timezone=True), nullable=True)
+    # When the server last received a frame batch (POST /detections) from
+    # this camera. Status reports do not change it, so the app can tell when
+    # frames stop arriving.
+    last_frame_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class Track(Base):
@@ -122,6 +127,8 @@ class Incident(Base):
     review_status = Column(String, default="Pending", nullable=False)
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
     reviewed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # Professor's own note on the review (why it was dismissed, etc.)
+    review_note = Column(Text, nullable=True)
     # Relative path inside protected evidence storage, never the image itself
     evidence_path = Column(String, nullable=True)
     # True once the image file is actually stored (not just a planned path)
