@@ -175,6 +175,8 @@ class RuleIncident(BaseModel):
     track_id: int
     behavior_type: str
     action: Literal["created", "extended"]
+    # Set when another camera already reported the same alert (cross_camera.py)
+    merged_into: int | None = None
 
 
 class DetectionAck(BaseModel):
@@ -193,6 +195,9 @@ class RulesOut(BaseModel):
     min_lean_seconds: float
     gap_tolerance_seconds: float
     incident_cooldown_seconds: float
+    # Overlapping cameras: same seat and behavior within this many seconds
+    # is one alert (0 = never merged)
+    cross_camera_merge_seconds: float = 0.0
 
 
 class CameraCount(BaseModel):
@@ -255,6 +260,16 @@ class IncidentReviewUpdate(BaseModel):
     review_note: str | None = Field(default=None, max_length=2000)
 
 
+class SeenBy(BaseModel):
+    """Another camera's record of the same alert (overlapping cameras)."""
+    model_config = ConfigDict(from_attributes=True)
+    incident_id: int = Field(validation_alias="id")
+    camera_id: int
+    camera_name: str
+    track_id: int | None
+    has_evidence: bool = False
+
+
 class IncidentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -275,6 +290,11 @@ class IncidentOut(BaseModel):
     # from GET /incidents/{id}/evidence, never from evidence_path directly.
     has_evidence: bool = False
     evidence_deleted_at: UTCDatetime | None = None
+    # Overlapping cameras: this record was merged into another incident
+    # (null for the alert the app shows), and the other cameras' records of
+    # the alert this one is the primary of.
+    merged_into: int | None = None
+    also_seen_by: list[SeenBy] = []
 
 
 class PurgeResult(BaseModel):

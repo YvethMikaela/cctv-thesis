@@ -138,8 +138,18 @@ class Incident(Base):
     # event_id sent by the AI pipeline (POST /events), so a repeated post of
     # the same event never makes a second incident
     external_id = Column(String, nullable=True)
+    # Overlapping cameras (cross_camera.py): set when another camera already
+    # reported the same alert (same seat, behavior and moment). This record
+    # and its evidence are kept; the app shows the incident it points to.
+    merged_into = Column(Integer, ForeignKey("incidents.id"), nullable=True)
 
     camera = relationship("CameraStatus", lazy="joined")
+    # Incidents from other cameras merged into this one
+    members = relationship("Incident", lazy="selectin", order_by="Incident.id")
+
+    @property
+    def also_seen_by(self) -> list["Incident"]:
+        return list(self.members)
 
     @property
     def camera_name(self) -> str:

@@ -177,13 +177,45 @@ reconnecting, as you planned. Details: `docs/API_CONTRACT.md` section 10 and
 
 Your list says "no seat mapping". The team decided after the adviser's
 review to **keep** seat mapping, so the backend keeps `seat_id` (e.g.
-`R3-C4`, or `null`) on incidents, and Loren's pipeline sends it. Seats of two
-cameras are never merged. If this should change, let's decide it together
-(and confirm with the adviser) before anyone removes it. The app can simply
-show `seat_id` when it is not `null`.
+`R3-C4`, or `null`) on incidents, and Loren's pipeline sends it. The seat is
+also how two overlapping cameras are recognized as one alert (below).
+If this should change, let's decide it together before anyone removes it.
+The app can simply show `seat_id` when it is not `null`.
 
 ## Lean direction
 
 Agreed: the rule is "sustained lateral leaning" (`behavior_type`
 `sustained_lateral_leaning`): a lean held for 5 s or more. The backend does not
 say toward whom.
+
+## Overlapping cameras: one alert ✅ (new, team design)
+
+When two cameras see the same student, both used to make an incident. Now the
+professor sees **one alert**. Full rules: `docs/API_CONTRACT.md` section 8a.
+
+Same alert = same session, same `behavior_type`, same `seat_id` (not null),
+different cameras, at about the same time (within 10 s).
+
+Changes for the app:
+
+- Every incident object has two new fields:
+
+  ```json
+  "merged_into": null,
+  "also_seen_by": [
+    { "incident_id": 43, "camera_id": 2, "camera_name": "Camera B",
+      "track_id": 9, "has_evidence": true }
+  ]
+  ```
+
+  For an incident only one camera saw: `null` and `[]`.
+- `GET /incidents` returns **one row per alert** (the primary). The other
+  camera's record is in `also_seen_by`. `?include_merged=true` lists every record.
+- WebSocket: `incident.created` comes **once**. When the other camera's copy
+  arrives, changes or gets its image, you get `incident.updated` for the
+  **primary**, with the new `also_seen_by`. So you never get a second card.
+- Detail screen: show the primary's image and each `also_seen_by` image
+  (`GET /incidents/{incident_id}/evidence` where `has_evidence` is `true`).
+- Review: one `PUT /incidents/{id}/review` applies to every camera's record.
+- CSV export keeps every record, with a new last column **Merged Into**.
+- `GET /rules` has `cross_camera_merge_seconds` (`0` = merging off).

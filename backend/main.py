@@ -70,6 +70,13 @@ from security import (
 )
 from timeutil import to_utc
 from camera_watchdog import run_watchdog
+from cross_camera import (
+    attach_if_same_alert,
+    group_of,
+    merge_window_seconds,
+    shown_incident,
+    stretch_primary,
+)
 
 
 @asynccontextmanager
@@ -267,6 +274,29 @@ def stop_session(
 
 # ---------- tracking ingestion (Week 5) ----------
 
+def _shown_payload(db: Session, incident: Incident):
+    """(message type, incident the app shows) after a change to `incident`.
+
+    An incident merged into another camera's alert is not shown by itself:
+    the app gets the primary, whose also_seen_by lists it."""
+    shown = shown_incident(db, incident)
+    db.refresh(shown)
+    db.expire(shown, ["members"])  # reload also_seen_by
+    kind = "incident.updated" if shown is not incident else None
+    return kind, IncidentOut.model_validate(shown)
+
+
+def announce(db: Session, incident: Incident, created: bool) -> None:
+    kind, payload = _shown_payload(db, incident)
+    publish(kind or ("incident.created" if created else "incident.updated"),
+            payload)
+
+
+async def announce_async(db: Session, incident: Incident) -> None:
+    kind, payload = _shown_payload(db, incident)
+    await publish_async(kind or "incident.updated", payload)
+
+
 def pose_summary(obs) -> str | None:
     """Labels of one student in one frame for Track.last_pose_label,
     e.g. "head_left" or "head_left+lean"."""
@@ -349,6 +379,10 @@ def ingest_detections(
                 db, batch.session_id, batch.camera_id, obs.track_id,
                 obs.seat_id, hit, INCIDENT_COOLDOWN_SECONDS,
             )
+            if action == "created":
+                attach_if_same_alert(db, incident)
+            else:
+                stretch_primary(db, incident)
             rule_results.append((incident, action))
 
     db.commit()
@@ -356,16 +390,13 @@ def ingest_detections(
         db.refresh(camera)
         publish("camera.status", CameraOut.model_validate(camera))
     for incident, action in rule_results:
-        db.refresh(incident)
-        publish(
-            "incident.created" if action == "created" else "incident.updated",
-            IncidentOut.model_validate(incident),
-        )
+        announce(db, incident, created=action == "created")
     return DetectionAck(
         received=len(batch.tracks), new_tracks=new_tracks,
         incidents=[
             RuleIncident(incident_id=i.id, track_id=i.track_id,
-                         behavior_type=i.behavior_type, action=action)
+                         behavior_type=i.behavior_type, action=action,
+                         merged_into=i.merged_into)
             for i, action in rule_results
         ],
     )
@@ -384,6 +415,7 @@ def current_rules(_=Depends(require_any)):
         min_lean_seconds=c.min_lean_seconds,
         gap_tolerance_seconds=c.gap_tolerance_seconds,
         incident_cooldown_seconds=INCIDENT_COOLDOWN_SECONDS,
+        cross_camera_merge_seconds=merge_window_seconds(),
     )
 
 
@@ -435,8 +467,12 @@ def all_camera_counts(
 
 # ---------- incidents ----------
 
-def _filtered_incidents(db, session_id, review_status, camera_id):
+def _filtered_incidents(db, session_id, review_status, camera_id,
+                        include_merged=False):
     query = db.query(Incident)
+    if not include_merged:
+        # One row per alert: other cameras' copies are in also_seen_by
+        query = query.filter(Incident.merged_into.is_(None))
     if session_id is not None:
         query = query.filter(Incident.session_id == session_id)
     if review_status is not None:
@@ -510,9 +546,11 @@ def create_incident(
         evidence_path=request.evidence_path,
     )
     db.add(incident)
+    db.flush()
+    attach_if_same_alert(db, incident)
     db.commit()
     db.refresh(incident)
-    publish("incident.created", IncidentOut.model_validate(incident))
+    announce(db, incident, created=True)
     return incident
 
 
@@ -521,10 +559,12 @@ def list_incidents(
     session_id: int | None = None,
     review_status: Literal["Pending", "Reviewed", "Dismissed"] | None = None,
     camera_id: int | None = None,
+    include_merged: bool = False,
     db: Session = Depends(get_db),
     _=Depends(require_professor),
 ):
-    return _filtered_incidents(db, session_id, review_status, camera_id).all()
+    return _filtered_incidents(db, session_id, review_status, camera_id,
+                               include_merged).all()
 
 
 # NOTE: /incidents/export must be declared before /incidents/{incident_id}
@@ -536,8 +576,10 @@ def export_incidents(
     db: Session = Depends(get_db),
     _=Depends(require_professor),
 ):
+    # Every camera's record, so the report keeps all evidence; the
+    # "Merged Into" column shows which rows are the same alert.
     incidents = _filtered_incidents(
-        db, session_id, review_status, camera_id
+        db, session_id, review_status, camera_id, include_merged=True
     ).all()
 
     output = io.StringIO()
@@ -546,6 +588,7 @@ def export_incidents(
         "Incident ID", "Session ID", "Camera ID", "Camera Name",
         "Track ID (temporary)", "Seat ID", "Behavior Type", "Start", "End",
         "Review Status", "Reviewed At", "Evidence Path", "Review Note",
+        "Merged Into",
     ])
     for i in incidents:
         writer.writerow([
@@ -559,6 +602,7 @@ def export_incidents(
             to_utc(i.reviewed_at).isoformat() if i.reviewed_at else "",
             i.evidence_path or "",
             i.review_note or "",
+            "" if i.merged_into is None else i.merged_into,
         ])
 
     return StreamingResponse(
@@ -601,10 +645,11 @@ def extend_incident(
     changed = incident.end_ts is None or new_end > to_utc(incident.end_ts)
     if changed:
         incident.end_ts = new_end
+        stretch_primary(db, incident)
     db.commit()
     db.refresh(incident)
     if changed:
-        publish("incident.updated", IncidentOut.model_validate(incident))
+        announce(db, incident, created=False)
     return incident
 
 
@@ -619,21 +664,25 @@ def review_incident(
     if incident is None:
         raise HTTPException(404, "Incident not found.")
 
-    incident.review_status = request.review_status
-    if request.review_status == "Pending":
-        # Undo: the incident is waiting for a decision again. The note is
-        # kept so the professor's earlier reasoning is not lost.
-        incident.reviewed_at = None
-        incident.reviewed_by = None
-    else:
-        incident.reviewed_at = to_utc()
-        incident.reviewed_by = user.id
-    if "review_note" in request.model_fields_set:
-        note = (request.review_note or "").strip()
-        incident.review_note = note or None
+    # One decision for the whole alert: every camera's record of it
+    # (cross_camera.py) gets the same review.
+    now = to_utc()
+    for member in group_of(db, incident):
+        member.review_status = request.review_status
+        if request.review_status == "Pending":
+            # Undo: waiting for a decision again. The note is kept so the
+            # professor's earlier reasoning is not lost.
+            member.reviewed_at = None
+            member.reviewed_by = None
+        else:
+            member.reviewed_at = now
+            member.reviewed_by = user.id
+        if "review_note" in request.model_fields_set:
+            note = (request.review_note or "").strip()
+            member.review_note = note or None
     db.commit()
     db.refresh(incident)
-    publish("incident.updated", IncidentOut.model_validate(incident))
+    announce(db, incident, created=False)
     return incident
 
 
@@ -718,6 +767,7 @@ def receive_pipeline_event(
             incident.end_ts = ts
         if incident.seat_id is None and event.seat_id:
             incident.seat_id = event.seat_id
+        stretch_primary(db, incident)
     else:
         incident = Incident(
             session_id=session.id, camera_id=camera.id,
@@ -727,6 +777,8 @@ def receive_pipeline_event(
             external_id=event.event_id,
         )
         db.add(incident)
+        db.flush()
+        attach_if_same_alert(db, incident)
         action = "created"
 
     if not incident.has_evidence and incident.evidence_deleted_at is None:
@@ -759,10 +811,7 @@ def receive_pipeline_event(
     if new_camera:
         db.refresh(camera)
         publish("camera.status", CameraOut.model_validate(camera))
-    publish(
-        "incident.created" if action == "created" else "incident.updated",
-        IncidentOut.model_validate(incident),
-    )
+    announce(db, incident, created=action == "created")
     return EventAck(action=action, incident_id=incident.id,
                     session_id=session.id, camera_id=camera.id,
                     has_evidence=incident.has_evidence)
@@ -810,7 +859,7 @@ async def upload_evidence(
     incident.evidence_uploaded = True
     db.commit()
     db.refresh(incident)
-    await publish_async("incident.updated", IncidentOut.model_validate(incident))
+    await announce_async(db, incident)
     return incident
 
 

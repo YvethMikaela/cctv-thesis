@@ -48,6 +48,7 @@ _ADDED_COLUMNS = {
         "external_id": "TEXT",
         "seat_id": "TEXT",
         "review_note": "TEXT",
+        "merged_into": "INTEGER REFERENCES incidents(id)",
     },
 }
 
