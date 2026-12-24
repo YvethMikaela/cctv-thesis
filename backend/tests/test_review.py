@@ -64,8 +64,8 @@ def test_note_is_in_the_csv_export(setup, incident):
     review(setup, incident, review_status="Dismissed", review_note="Hindi, nag-inat lang")
     text = setup["client"].get("/incidents/export").text
     rows = list(csv.reader(io.StringIO(text)))
-    assert rows[0][-1] == "Review Note"
-    assert rows[1][-1] == "Hindi, nag-inat lang"
+    col = rows[0].index("Review Note")
+    assert rows[1][col] == "Hindi, nag-inat lang"
 
 
 def test_note_is_sent_to_the_app_over_websocket(setup, incident, prof_headers):

@@ -1,6 +1,6 @@
 # Guide: Flutter app → backend
 
-For: Andrei (Member 3) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.11
+For: Andrei (Member 3) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.12
 
 Every endpoint the app needs is built and tested. The full request and
 response shapes are in [`API_CONTRACT.md`](API_CONTRACT.md); this guide says
@@ -191,6 +191,13 @@ These come from the adviser's review; please keep the exact meaning.
   are different people.
 - **Seat** (`seat_id`, e.g. `R3-C4`) is from that camera's seat map. It can be
   `null` ("Seat unknown"). Show it with the camera name.
+- **Overlapping cameras:** one alert can be seen by two cameras
+  (`API_CONTRACT.md` §8a). `GET /incidents` already returns one row per
+  alert. When `also_seen_by` is not empty, show "Also seen by Camera B" on the
+  card, and in the detail screen show each camera's image
+  (`GET /incidents/{incident_id}/evidence` for the primary and for every
+  `also_seen_by[].incident_id` with `has_evidence: true`). One review button
+  covers all of them.
 - **Times** are UTC with `Z`. Convert with `DateTime.parse(ts).toLocal()`.
   `end_ts` can be `null` while the behavior is still going on.
 - **No exam timer:** only start and stop of a monitoring session.

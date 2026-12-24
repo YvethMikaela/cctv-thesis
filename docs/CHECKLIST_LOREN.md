@@ -1,6 +1,6 @@
 # Checklist: AI pipeline (`model/`) → backend
 
-For: Loren (Member 1) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.11
+For: Loren (Member 1) · From: Yveth (Member 2, backend) · Matches `API_CONTRACT.md` v0.12
 
 The backend accepts what `model/` sends today (`POST /events`). The items below
 connect the pipeline to the parts of the system that the adviser asked for:
@@ -174,8 +174,14 @@ Keep the current behavior (stop at the end) for video files.
 ## 🟡 9. Two cameras = two pipelines
 
 Run one `run.py` per camera, each with its own config: different `camera.id`
-(`CAM01`, `CAM02`), `camera.source` and `seat_map.corners`. Track IDs and
-seats of the two cameras are never combined by the backend.
+(`CAM01`, `CAM02`), `camera.source` and `seat_map.corners`. Track IDs of the
+two cameras are never combined by the backend.
+
+**Seat numbering must be the same on both cameras.** When both cameras flag
+the same seat, behavior and moment, the backend shows the professor one alert
+(`API_CONTRACT.md` §8a). That only works if the same physical seat gets the
+same ID (e.g. `R2-C3`) from both seat maps, so calibrate the `corners` of
+each camera against one seating plan of the whole room.
 
 ## ⚪ 10. Small things found while reviewing
 

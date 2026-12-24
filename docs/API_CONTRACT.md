@@ -1,4 +1,4 @@
-# ComProctor — API Contract (Draft v0.11)
+# ComProctor — API Contract (Draft v0.12)
 
 Owner: Backend (Member 2) · Consumers: AI pipeline (Member 1), Flutter app (Member 3)
 
@@ -16,7 +16,10 @@ Scope reminders (from the adviser's review, plus the team's decision to keep sea
   The professor decides: `Pending` → `Reviewed` or `Dismissed`.
 - **Seat mapping is kept** (team decision after the review). Each camera has
   its own seat map, and incidents carry the seat it reports (e.g. `R3-C4`).
-  Seats from two cameras are **not merged**.
+- **Overlapping cameras** (team design decision): when two cameras report
+  the same behavior at the same seat at the same moment, the professor sees
+  **one alert** (section 8a). Every camera's record and evidence is kept.
+  Track IDs, counts and everything else stay per camera.
 - **No exam timer.** Control flow is only start/stop of a monitoring session.
 - Tracking IDs are **temporary and per camera**. The same `track_id` on two
   cameras is two different people as far as the system knows. Student counts
@@ -118,6 +121,7 @@ Server settings (environment variables on the processing PC):
 | `COMPROCTOR_RULE_TURN_WINDOW_SECONDS` | ...within this many seconds | `60` |
 | `COMPROCTOR_RULE_MIN_LEAN_SECONDS` | continuous lean needed | `5.0` |
 | `COMPROCTOR_RULE_GAP_TOLERANCE_SECONDS` | longest missing stretch that does not break a turn or lean | `0.5` |
+| `COMPROCTOR_CROSS_CAMERA_MERGE_SECONDS` | overlapping cameras: same seat and behavior this close in time is one alert (`0` = off) | `10` |
 
 ### `POST /auth/login` ✅
 
@@ -278,9 +282,14 @@ session must be `running` (`409` otherwise).
 { "received": 1, "new_tracks": 0,
   "incidents": [
     { "incident_id": 12, "track_id": 4,
-      "behavior_type": "repeated_head_turning", "action": "created" }
+      "behavior_type": "repeated_head_turning", "action": "created",
+      "merged_into": null }
   ] }
 ```
+
+`merged_into` is the other camera's incident when this one is the same
+alert (section 8a). Upload the evidence for every `"created"` one anyway:
+each camera keeps its own image.
 
 `incidents` lists what the behavior rules (section 6a) created or extended
 from this batch; it is usually empty. For each `"created"` one, the pipeline
@@ -327,7 +336,8 @@ The thresholds in use right now:
 { "turn_labels": ["head_behind", "head_left", "head_right"],
   "min_turn_seconds": 1.0, "turn_repetitions": 3, "turn_window_seconds": 60.0,
   "lean_label": "lean", "min_lean_seconds": 5.0,
-  "gap_tolerance_seconds": 0.5, "incident_cooldown_seconds": 30.0 }
+  "gap_tolerance_seconds": 0.5, "incident_cooldown_seconds": 30.0,
+  "cross_camera_merge_seconds": 10.0 }
 ```
 
 ---
@@ -377,9 +387,17 @@ The thresholds in use right now:
   "review_note": null,
   "evidence_path": "session7/camera1/track4_repeated_head_turning_1796457670.jpg",
   "has_evidence": true,
-  "evidence_deleted_at": null
+  "evidence_deleted_at": null,
+  "merged_into": null,
+  "also_seen_by": [
+    { "incident_id": 43, "camera_id": 2, "camera_name": "Camera B",
+      "track_id": 9, "has_evidence": true }
+  ]
 }
 ```
+
+`merged_into` and `also_seen_by` are for overlapping cameras (section 8a).
+For an incident only one camera saw, they are `null` and `[]`.
 
 `evidence_path` is a path **relative to protected evidence storage**. The app
 must not build a URL from it. If `has_evidence` is `true`, it loads the image
@@ -431,6 +449,10 @@ Moves `end_ts` later while the behavior continues. It never moves it earlier.
 Optional filters: `session_id`, `camera_id`,
 `review_status=Pending|Reviewed|Dismissed`. Newest first.
 
+One row per **alert**: records merged into another camera's incident
+(section 8a) are left out; they are in that incident's `also_seen_by`.
+`include_merged=true` lists every record.
+
 ### `GET /incidents/{incident_id}` ✅ (app)
 
 A single incident object, or `404`.
@@ -449,6 +471,9 @@ A single incident object, or `404`.
 become `null` and the incident appears under `review_status=Pending` again.
 The note is kept unless the same request changes it.
 
+For an overlapping-camera alert (section 8a), the review is applied to
+**every camera's record** of it, whichever `incident_id` is sent.
+
 `review_note` is optional, the professor's own text (at most 2000
 characters, spaces at the ends removed):
 
@@ -463,9 +488,48 @@ characters, spaces at the ends removed):
 Same filters as the list. Returns `text/csv` as
 `comproctor_incidents.csv` with the columns: Incident ID, Session ID,
 Camera ID, Camera Name, Track ID (temporary), Seat ID, Behavior Type, Start, End,
-Review Status, Reviewed At, Evidence Path, Review Note.
+Review Status, Reviewed At, Evidence Path, Review Note, Merged Into.
+
+The export lists **every** camera's record, so no evidence is left out of a
+report. Rows with a number in **Merged Into** are the same alert as that
+incident.
 
 ---
+
+## 8a. Overlapping cameras: one alert ✅
+
+Two cameras can see the same student. Each pipeline reports the behavior,
+so the server would make two incidents for one moment. Instead, the second
+record is attached to the first (`backend/cross_camera.py`).
+
+They are the **same alert** when all of these hold:
+
+| Condition | Why |
+|---|---|
+| same monitoring session and same `behavior_type` | |
+| same `seat_id`, and it is not `null` | the seat is the only link between two cameras; no seat → never merged |
+| **different** cameras | two students on one camera are never merged |
+| times overlap, allowing 10 s of difference (`COMPROCTOR_CROSS_CAMERA_MERGE_SECONDS`) | the two pipelines do not fire at exactly the same instant |
+
+What happens:
+
+- The first incident is the **primary**. The other gets `merged_into` = the
+  primary's `id` and is listed in the primary's `also_seen_by`.
+- **Nothing is deleted.** Each camera's record keeps its own track, times
+  and evidence image (`GET /incidents/{its id}/evidence`).
+- `GET /incidents` shows only the primary (one row per alert).
+- The WebSocket sends `incident.created` once, for the primary. When another
+  camera's copy arrives, changes or gets its image, the app gets
+  `incident.updated` **for the primary** (with the new `also_seen_by`).
+- The primary's `end_ts` is the latest end of all cameras.
+- A review is applied to every record of the alert. A copy that arrives
+  after the professor already reviewed the alert takes the same decision.
+
+⚠️ **Seat maps must use one numbering for the whole room**: the same
+physical seat must be, for example, `R2-C3` on both cameras. Calibrate each
+camera's `seat_map.corners` (`model/configs/`) with that in mind. If the
+numbering differs, two different students could be shown as one alert.
+Set `COMPROCTOR_CROSS_CAMERA_MERGE_SECONDS=0` to turn merging off.
 
 ## 9. Evidence images ✅
 
@@ -533,7 +597,7 @@ its models.
 |---|---|
 | `ping` | right after connecting, then every 15 s with no other traffic |
 | `incident.created` | the pipeline creates an incident (always `Pending`) |
-| `incident.updated` | the incident's end time moves later, its evidence image is uploaded (`has_evidence` becomes `true`), or a professor reviews it |
+| `incident.updated` | the incident's end time moves later, its evidence image is uploaded (`has_evidence` becomes `true`), a professor reviews it, or another camera's record of the same alert arrives or changes (section 8a; `data` is the primary) |
 | `camera.status` | a camera is registered, or its status really changes (`offline` → `online` on the first detections, the pipeline reports it `offline`, or the watchdog marks it `offline` after 15 s of silence) |
 | `session.status` | a session is started or stopped |
 

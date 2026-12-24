@@ -19,6 +19,7 @@ erDiagram
     CAMERA_STATUS ||--o{ TRACKS : "sees"
     CAMERA_STATUS ||--o{ INCIDENTS : "source of"
     TRACKS ||--o{ INCIDENTS : "flagged as"
+    INCIDENTS |o--o{ INCIDENTS : "same alert, other camera"
 
     USERS {
         int id PK
@@ -80,6 +81,7 @@ erDiagram
         bool evidence_uploaded
         datetime evidence_deleted_at "retention purge"
         string external_id UK "pipeline event_id"
+        int merged_into FK "incidents.id, overlapping cameras"
     }
 ```
 
@@ -155,6 +157,7 @@ matching**. Per-camera counts are computed from this table.
 | evidence_uploaded | BOOLEAN NOT NULL | `true` once the image file is actually stored |
 | evidence_deleted_at | DATETIME | set when the image is removed under the retention policy |
 | external_id | TEXT UNIQUE | `event_id` from the AI pipeline; stops a repeated post from making a second incident |
+| merged_into | INTEGER FK → incidents.id | set when another camera already reported the same alert (same seat, behavior and moment); null for the alert the app shows |
 
 No confidence or "cheating score" column, on purpose: an incident means a
 temporal rule was met and the professor must review it.
@@ -169,7 +172,8 @@ temporal rule was met and the professor must review it.
 | Per-camera count, not a unique classroom count | Counts are queried per `camera_id` and never summed |
 | Possible risk behavior, professor decides | `review_status` defaults to `Pending`; only the app can set `Reviewed`/`Dismissed` |
 | No exam timer | No timer columns anywhere |
-| Seat mapping kept (team decision) | `incidents.seat_id` from each camera's own seat map; seats from two cameras are not merged |
+| Seat mapping kept (team decision) | `incidents.seat_id` from each camera's own seat map |
+| Overlapping cameras (team decision) | `incidents.merged_into`: another camera's record of the same alert (same seat, behavior and moment) points to the first one; both records and images are kept |
 | Duplicate alerts / event start-end | One row per continuous event: `start_ts`/`end_ts`, a 30 s cooldown check before inserting |
 | Retention and deletion | `evidence_deleted_at` records when an image was purged; the incident row is kept |
 | Limited access to images | Only a logged-in professor can fetch an image; `reviewed_by` records who reviewed |
