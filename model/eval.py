@@ -21,6 +21,7 @@ from src.capture import read_frames
 from src.config import load_config
 from src.pipeline import Pipeline
 from src.reporting import save_confusion_matrix
+from src.workdir import work_from_model_dir
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", default="configs/config.yaml")
@@ -28,6 +29,7 @@ parser.add_argument("--truth", default="data/ground_truth.csv")
 parser.add_argument("--tolerance", type=float, default=2.0)
 parser.add_argument("--out", default="evaluation/events")
 args = parser.parse_args()
+work_from_model_dir(args, parser, ["config", "truth", "out"])   # works from any folder
 
 
 def category_of(behavior):
