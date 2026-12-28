@@ -2,7 +2,7 @@
 Run the live pipeline.
 
     python run.py --show
-    python run.py --source clips/test1.mp4 --show
+    python run.py --source data/clips/k1.mp4 --show
     python run.py --config configs/cam02.yaml --show     # one run.py per camera
 
 Set COMPROCTOR_PIPELINE_KEY in this shell to the backend's pipeline key first.
@@ -17,6 +17,7 @@ from src.capture import read_frames
 from src.config import load_config
 from src.events import API_KEY, send_event
 from src.pipeline import Pipeline
+from src.workdir import work_from_model_dir
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", default="configs/config.yaml")
@@ -24,6 +25,8 @@ parser.add_argument("--source", default=None, help="overrides camera.source in t
 parser.add_argument("--show", action="store_true", help="show a preview window")
 parser.add_argument("--no-send", action="store_true", help="do not send anything to the backend")
 args = parser.parse_args()
+
+work_from_model_dir(args, parser, ["config", "source"])   # works from any folder
 
 config = load_config(args.config)
 source = args.source if args.source is not None else config["camera"]["source"]
