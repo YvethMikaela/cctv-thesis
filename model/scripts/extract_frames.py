@@ -1,13 +1,13 @@
 r"""
 Turn a video into training pictures.
 
-Put this file in the scripts/ folder of the project. Run from the project root:
+Run from model\ (it also works from any other folder; paths you type count from where you are):
 
   Just extract frames (then label them with label_sheet.py):
-      python scripts\extract_frames.py clips\p01_session1.mp4 --tag P01_session1 --fps 3
+      python scripts\extract_frames.py data\clips\p01_session1.mp4 --tag P01_session1 --fps 3
 
   Extract AND label automatically (ONE person in the video, behaviors at known times):
-      python scripts\extract_frames.py clips\p01_session1.mp4 --tag P01_session1 --fps 3 --segments clips\p01_session1_segments.csv
+      python scripts\extract_frames.py data\clips\p01_session1.mp4 --tag P01_session1 --fps 3 --segments data\clips\p01_session1_segments.csv
 
 The segments file lists when each behavior happens (seconds from the start of the video):
 
@@ -32,6 +32,7 @@ import cv2
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.video_convert import ensure_readable
+from src.workdir import work_from_model_dir
 
 parser = argparse.ArgumentParser()
 parser.add_argument("video")
@@ -47,6 +48,7 @@ parser.add_argument("--convert", choices=["auto", "always", "never"], default="a
                     help="auto = convert .MOV/HEVC videos only if OpenCV cannot read them")
 parser.add_argument("--max-width", type=int, default=1920, help="shrink pictures wider than this")
 args = parser.parse_args()
+work_from_model_dir(args, parser, ["video", "segments", "images", "labels"])   # works from any folder
 
 segments = []
 if args.segments:
