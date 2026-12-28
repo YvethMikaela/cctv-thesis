@@ -74,7 +74,8 @@ def describe_missing(path):
         message += f"Videos found in '{folder}': {videos if videos else 'none'}\n"
         message += "Check the spelling. Windows can hide extensions, so the real name may be copy.mov.mov or copy.MOV."
     else:
-        message += f"The folder '{folder}' does not exist there. Create it in the project root, next to run.py."
+        message += (f"The folder '{folder}' does not exist there. Videos normally go in model\\data\\clips; "
+                    f"a path you type counts from the folder you started in.")
     return message
 
 
