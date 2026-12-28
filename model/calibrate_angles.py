@@ -1,8 +1,9 @@
 """
-STEP 6: measure what head-turn angle gives what number, for YOUR camera and seat.
-Put this file in the project root, then run:
+Measure what head-turn angle gives what nose_offset_x value, for YOUR camera and seat.
 
-    python trial_5_calibrate_angles.py            (or add a camera number: ... 1)
+    python calibrate_angles.py                 # webcam 0
+    python calibrate_angles.py 1               # another webcam
+    python calibrate_angles.py --config configs/cam01.yaml --camera-from-config   # the IP camera
 
 The screen tells you which angle to turn your head to. Hold the pose still,
 press SPACE, and keep still for about one second. It then moves to the next angle.
@@ -11,22 +12,40 @@ Press q to stop early. Results go to calibration_angles.csv.
 Angle convention (same as the labels): turning toward the RIGHT side of the screen
 is positive, toward the LEFT side is negative. 0 = how you sit while taking an exam.
 """
+import argparse
 import csv
 import statistics
 import sys
 
 import cv2
 
+from src.capture import hide_password
+from src.config import load_config
 from src.features import FEATURE_NAMES, extract_features
 from src.pose import detect_people, load_pose_model
+from src.workdir import work_from_model_dir
 
 FRAMES_PER_ANGLE = 30
 ANGLES = [0, 15, 30, 45, 60, 90, -15, -30, -45, -60, -90]
 NOSE_X = FEATURE_NAMES.index("nose_offset_x")
 
-camera_index = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-camera = cv2.VideoCapture(camera_index)
-model = load_pose_model("yolo11n-pose.pt")
+parser = argparse.ArgumentParser()
+parser.add_argument("camera", nargs="?", default="0", help="webcam number (default 0)")
+parser.add_argument("--config", default="configs/config.yaml", help="gives the pose model path")
+parser.add_argument("--camera-from-config", action="store_true",
+                    help="use camera.source from the config instead of a webcam number")
+parser.add_argument("--out", default="calibration_angles.csv")
+args = parser.parse_args()
+work_from_model_dir(args, parser, ["config", "out"])   # works from any folder
+
+config = load_config(args.config)
+source = config["camera"]["source"] if args.camera_from_config else args.camera
+if isinstance(source, str) and source.isdigit():
+    source = int(source)
+camera = cv2.VideoCapture(source)
+if not camera.isOpened():
+    sys.exit(f"Cannot open camera: {hide_password(source)}")
+model = load_pose_model(config["models"]["pose"])
 
 results = []       # (angle, median, lowest, highest, count)
 step = 0
@@ -63,7 +82,7 @@ while step < len(ANGLES):
              f"live nose_offset_x: {live_value:+.2f}" if live_value is not None else "no person / shoulders not visible"]
     for i, line in enumerate(lines):
         cv2.putText(frame, line, (10, 30 + 30 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-    cv2.imshow("trial 5 - angle calibration (q to stop)", frame)
+    cv2.imshow("angle calibration (q to stop)", frame)
 
     key = cv2.waitKey(1) & 0xFF
     if key == ord("q"):
@@ -77,7 +96,7 @@ cv2.destroyAllWindows()
 if not results:
     sys.exit("No readings were recorded.")
 
-with open("calibration_angles.csv", "w", newline="") as file:
+with open(args.out, "w", newline="") as file:
     writer = csv.writer(file)
     writer.writerow(["angle_deg", "nose_offset_x_median", "lowest", "highest", "frames"])
     for angle, median, low, high, count in sorted(results):
@@ -93,4 +112,4 @@ print("\nStarting points for a threshold (average of left and right):")
 for angle in (15, 30, 45, 60, 90):
     if angle in by_angle and -angle in by_angle:
         print(f"  turn of {angle:>2} deg  ->  |nose_offset_x| about {(abs(by_angle[angle]) + abs(by_angle[-angle])) / 2:.2f}")
-print("\nSaved calibration_angles.csv")
+print(f"\nSaved {args.out}")
