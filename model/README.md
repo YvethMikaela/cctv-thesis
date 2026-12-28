@@ -53,8 +53,8 @@ python -m uvicorn main:app --host 0.0.0.0 --port 8000
 
 # Window 2, from model\
 $env:COMPROCTOR_PIPELINE_KEY = "<same pipeline key>"
-python run.py --source clips/test1.mp4 --show
-python run.py --source clips/test1.mp4 --show --no-send   # offline test, sends nothing
+python run.py --source data/clips/k1.mp4 --show
+python run.py --source data/clips/k1.mp4 --show --no-send   # offline test, sends nothing
 ```
 - Never put the pipeline key in `config.yaml`. Without it every request gets 401 (printed as a warning).
 - The pipeline registers its camera (`camera.id`) and sends nothing until a session is active.
@@ -65,12 +65,21 @@ python run.py --source clips/test1.mp4 --show --no-send   # offline test, sends 
 - **Two cameras = two pipelines:** copy `configs/config.yaml` to e.g. `configs/cam02.yaml`, change
   `camera.id` (CAM02), `camera.source` and `seat_map.corners`, and run
   `python run.py --config configs/cam02.yaml` in a second window.
+- **Camera passwords** are not stored in the configs: `configs/cam01.yaml` / `cam02.yaml` use
+  `${CAM01_PASSWORD}` / `${CAM02_PASSWORD}`, filled in from the shell when the config loads
+  (`$env:CAM01_PASSWORD = "..."`). URL-encode special characters (`#` -> `%23`, `@` -> `%40`).
+  Logs print RTSP URLs as `rtsp://***@host/...`.
 - The first `baseline.frames` frames per student are calibration (students must sit normally).
 - Majority vote (`configs/config.yaml` -> `temporal`): an alert fires when 90% of a student's last 20 frames show the same behavior, then a cooldown applies. One flickering frame does not break it.
 - Alerts save an annotated image plus the 5 seconds before the alert to `evidence/`, and post to the API.
 
 ### 4. Evaluate on recorded test videos
-Fill `data/ground_truth.csv` (see `data/ground_truth_example.csv`), then:
+Mark what happens in each test video (writes `data/ground_truth.csv`; keys are shown in the window):
+```bash
+python scripts/mark_truth.py data/clips/notes_DSC_0033.mov
+```
+Press 1-6 when a behavior starts and the same key when it ends; `q` saves. Use videos of
+participants that were not used for training. Then:
 ```bash
 python eval.py --truth data/ground_truth.csv --tolerance 2.0
 ```
