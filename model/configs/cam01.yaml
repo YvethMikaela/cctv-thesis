@@ -1,0 +1,49 @@
+camera:
+  id: CAM01
+  # RTSP URL of this camera. The password comes from an environment variable (see README);
+  # URL-encode special characters in it: # -> %23, @ -> %40, : -> %3A.
+  # This camera (Ethernet 2, 192.168.1.10): stream=0 = main 2304x1296, stream=1 = sub 800x448.
+  source: "rtsp://192.168.1.10:554/user=ahau&password=${CAM01_PASSWORD}&channel=1&stream=1.sdp?real_stream"
+  # Only used by camera_stream.py for the CCTV recording (main stream). The pipeline ignores it.
+  record_source: "rtsp://192.168.1.10:554/user=ahau&password=${CAM01_PASSWORD}&channel=1&stream=0.sdp?real_stream"
+
+models:
+  pose: models/yolo11n-pose.pt
+  head_classifier: models/head_clf.joblib
+  body_classifier: models/body_clf.joblib
+
+pose:
+  min_keypoint_conf: 0.3
+
+baseline:
+  frames: 150            # about 5 s at 30 FPS; students must sit normally during this time
+
+temporal:
+  window_frames: 20      # look at the last 20 frames of a student
+  vote_ratio: 0.9        # alert if 90% of them show the same behavior
+  cooldown_frames: 90    # then wait this long before alerting the same student again
+
+evidence:
+  dir: evidence
+  save_clips: true
+  clip_seconds: 5        # saved clip = the 5 seconds BEFORE the alert
+  clip_fps: 15
+
+api:
+  url: http://localhost:8000/events      # single-label alerts (POST /events)
+  base_url: http://localhost:8000        # backend root: /cameras, /sessions, /detections, evidence
+  batches_per_second: 5                  # POST /detections rate; below 2 the behavior rules break
+  # The pipeline key is NOT stored here: set COMPROCTOR_PIPELINE_KEY in the shell instead.
+
+seat_map:
+  rows: 6
+  cols: 6
+  # Four image points (pixels) outlining the seating area as seen by THIS camera (CAM01),
+  # in order: top-left, top-right, bottom-right, bottom-left.
+  # Example: [[120, 200], [1180, 200], [1250, 700], [60, 700]]
+  # Leave as null to skip seat mapping.
+  corners: null
+
+
+classifier:
+  min_confidence: 0.7
