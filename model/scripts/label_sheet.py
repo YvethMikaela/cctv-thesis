@@ -22,6 +22,7 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.config import load_config
 from src.pose import detect_people, load_pose_model
+from src.workdir import work_from_model_dir
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", default="configs/config.yaml")
@@ -29,6 +30,7 @@ parser.add_argument("--images", default="data/images")
 parser.add_argument("--out", default="data/annotated")
 parser.add_argument("--template", default="data/labels_template.csv")
 args = parser.parse_args()
+work_from_model_dir(args, parser, ["config", "images", "out", "template"])   # works from any folder
 
 config = load_config(args.config)
 model = load_pose_model(config["models"]["pose"])
