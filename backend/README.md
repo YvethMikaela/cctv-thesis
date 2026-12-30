@@ -57,3 +57,25 @@ python -m pytest -q               # all tests should pass
 
 Do not commit `comproctor.db`, `evidence_store/` or real keys
 (they are in `.gitignore`).
+
+## Benchmark (Week 14)
+
+`benchmark.py` measures API latency, alert latency (frame sent → WebSocket
+alert in the app), frames processed per second, and the server's CPU and RAM.
+It plays several cameras and the professor's app at the same time against a
+running server. Use a **test database**: the run makes its own session,
+cameras `BENCH-CAM1..` and incidents. Stop any running session first.
+
+```powershell
+pip install -r requirements.txt          # adds psutil
+$env:COMPROCTOR_PIPELINE_KEY = "<same key as the server>"
+$env:COMPROCTOR_BENCH_USER = "<professor username>"
+$env:COMPROCTOR_BENCH_PASSWORD = "<professor password>"
+python benchmark.py --seconds 120 --cameras 2 --students 12
+```
+
+Results go to `benchmark_results/<date_time>/`: `summary.md` (tables for
+the paper) and the raw `requests.csv`, `alerts.csv`, `resources.csv`. Run it on
+the actual processing computer, ideally while Loren's two `run.py` are also
+running, so CPU and RAM show the real load. Windows does not report CPU
+temperature; read it with a tool such as HWiNFO during the run.

@@ -7,3 +7,4 @@ python-multipart
 websockets
 pytest
 httpx
+psutil  # benchmark.py only: server CPU/RAM

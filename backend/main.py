@@ -1,6 +1,7 @@
 import asyncio
 import csv
 import io
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -91,6 +92,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="ComProctor Backend", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def server_timing(request, call_next):
+    """Add how long the server worked on a request (Server-Timing: app;dur=ms).
+
+    benchmark.py uses it to tell server time apart from network time.
+    """
+    start = time.perf_counter()
+    response = await call_next(request)
+    response.headers["Server-Timing"] = f"app;dur={(time.perf_counter() - start) * 1000:.2f}"
+    return response
 
 COUNT_NOTE_WINDOW_DEFAULT = 5
 INCIDENT_COOLDOWN_SECONDS = DEFAULT_COOLDOWN_SECONDS
