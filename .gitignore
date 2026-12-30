@@ -1,0 +1,22 @@
+# ---- Python ----
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# ---- Secrets and local settings ----
+# Camera passwords and the pipeline key go in environment variables, never in files here.
+.env
+
+# ---- Databases made when running the backend or the pipeline ----
+# (an already tracked database stays tracked; this only stops new ones)
+*.db
+
+# ---- Privacy: images and video of students never go to GitHub ----
+# Evidence images saved by the AI pipeline (configs: evidence.dir)
+model/evidence/
+# Protected evidence storage of the backend (COMPROCTOR_EVIDENCE_DIR)
+backend/evidence_store/
+# CCTV recordings made by camera_stream.py
+recordings/
